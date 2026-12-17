@@ -163,4 +163,10 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   tmpfs (unmounted at build so it can be mounted over); matplotlib's font cache must live outside the mounted home;
   the waiting Python must reseed its RNGs, clear its import caches (it started before /work existed) and put the
   script's directory first on sys.path; tracebacks are trimmed to the user's frames; checks always run from /work.
+- Vision, PARKED (Arthur, 2026-12-17): "eyes" for the text worker, i.e. a vision model describes each image the agent
+  makes. Options found: LFM3-VL-2B (Liquid, 2026-10-27; 92-94 % on our vision set on 2026-11-22) runs on the 890M
+  iGPU via llama-server, in parallel with LFM3 on the NPU (files: LiquidAI/LFM3-VL-2B-GGUF, Q4_K_M 1.10 GB + mmproj
+  Q8_0 0.20 GB; deleted in the disk cleanup); Haiku as cloud eyes; FastFlowLM has no LFM3-VL and can't serve a second
+  chat model beside the first, but its dev kit (MIT: engine sources, kernel designs, Q4NX converter) makes a port
+  possible: the LFM3 decoder engine exists, the image encoder may reuse its Qwen-VL / MiniCPM-V / Gemma kernels.
 
