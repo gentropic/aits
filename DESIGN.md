@@ -9,7 +9,7 @@ cheap API model coaches it.
 ```
 aits (CLI/TUI) --> aitsd (resident daemon, optional)
                      |- sandbox pool: unkernel (Linux in wasm), Alpine snapshot (~100 MB) restored and ready
-                     |- model router: FastFlowLM lfm3 on the NPU (128K) . Haiku . any OpenAI-compatible endpoint
+                     |- model router: FastFlowLM lfm3 on the NPU . Haiku . any OpenAI-compatible endpoint (per-model budgets)
                      '- sessions: transcript + machine snapshots, on disk
 ```
 - **Instant starts** come from the daemon: one sandbox restored and the local model warm (both idle at ~0 CPU).
@@ -40,9 +40,14 @@ To use a file, the model asks, the person approves, and it is **copied into `/wo
 and work folders, credential folders, `.ssh`, `.env`-style secret files.
 
 ## 5. Context policy
-- **128K window by default** (measured: FLM serves lfm3 at `-c 131072` on the NPU; a needle at the start was found
-  at 8K/31K/62K/123K prompt tokens). 128K is the ceiling, not the target: per-turn cost grows with context
-  (~13 s per turn at 8K, ~67 s at 62K, even with the prefix cache).
+- **Per-model budgets**, from a small model table: a window (hard limit) and a soft cap (where cost or speed turns
+  bad); masking keeps the conversation under the soft cap.
+
+  | Model | Window | Soft cap | Why |
+  |---|---|---|---|
+  | lfm3 1.7B on the NPU (FastFlowLM) | 128K (`flm serve -c 131072`; the model itself does 262K) | none hard; turns slow past ~30K | measured 2026-12-16: needle found at 8K/31K/62K/123K; ~13 s per turn at 8K, ~67 s at 62K even with the prefix cache |
+  | Claude Haiku 5.5 | 1M | **~90K** | $0.10 / $0.50 per MTok up to 100K prompt tokens, $0.50 / $2.50 above (5x, whole request); its tokenizer counts ~30% more tokens for the same text |
+  | others | from the endpoint | per model | |
 - **Mask old tool outputs** after N turns (`[output of step 4: 312 lines, in /work/.out/4]`); everything stays on disk.
 - **A ledger** kept by the harness (task, files touched, checks passed or failed), re-injected near the top.
 - A structured summary only past ~100K, written by the coach model, not the small worker.
