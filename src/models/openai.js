@@ -3,6 +3,8 @@
 // node:http(s) rather than fetch: undici drops responses that take >300 s to start, and a slow local model can.
 import http from "node:http";
 import https from "node:https";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 function postJSON(url, headers, body, timeoutMs, signal) {
   return new Promise((resolve, reject) => {
@@ -22,13 +24,19 @@ function postJSON(url, headers, body, timeoutMs, signal) {
   });
 }
 
+let dumps = 0;
+function dump(payload) {
+  mkdirSync(process.env.AITS_DUMP, { recursive: true });
+  writeFileSync(join(process.env.AITS_DUMP, `req-${String(++dumps).padStart(3, "0")}.json`), payload);
+}
+
 export async function chatOpenAI({ endpoint, key, model, messages, tools, maxTokens = 8192, body = {}, timeoutMs = 900_000, signal, price }) {
   for (let attempt = 0; ; attempt++) {
     const t = performance.now();
     try {
-      const res = await postJSON(endpoint, key ? { Authorization: `Bearer ${key}` } : {},
-        JSON.stringify({ model, messages: messages.map(strip), ...(tools?.length ? { tools, tool_choice: "auto" } : {}), max_tokens: maxTokens, ...body }),
-        timeoutMs, signal);
+      const payload = JSON.stringify({ model, messages: messages.map(strip), ...(tools?.length ? { tools, tool_choice: "auto" } : {}), max_tokens: maxTokens, ...body });
+      if (process.env.AITS_DUMP) dump(payload);   // debugging: every request body, numbered, for diffing prompt prefixes
+      const res = await postJSON(endpoint, key ? { Authorization: `Bearer ${key}` } : {}, payload, timeoutMs, signal);
       if (res.status === 429 || res.status >= 500) throw Object.assign(new Error(`HTTP ${res.status}: ${res.text.slice(0, 300)}`), { retry: true, after: +res.headers["retry-after"] || 0 });
       if (res.status >= 400) throw new Error(`HTTP ${res.status}: ${res.text.slice(0, 500)}`);
       const j = JSON.parse(res.text);

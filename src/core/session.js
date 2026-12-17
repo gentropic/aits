@@ -10,7 +10,7 @@ import { appendFileSync } from "node:fs";
 import { open as openSandbox } from "../sandbox/unkernel.js";
 import { resolveModel } from "../models/table.js";
 import { TOOLS, execTool } from "./tools.js";
-import { view, ledgerText } from "./context.js";
+import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
 import { coachHint } from "./coach.js";
 
 const SYSTEM = `You work in a Linux sandbox (Alpine, cwd /work, bash, python3, jq and GNU tools, no network) through tools:
@@ -43,11 +43,12 @@ export class Session {
   }
 
   constructor(opts) {
-    this.opts = { maxSteps: 40, maxChecks: 5, keep: 4, ...opts };
+    this.opts = { maxSteps: 40, maxChecks: 5, keep: 2, ...opts };
     this.events = new Queue();
     this.transcript = [{ role: "system", content: opts.system || SYSTEM }];
     this.state = { task: "", step: 0, files: new Set(), checks: [], cost: 0, coachCost: 0, lastPrompt: 0, started: Date.now(),
-                   runs: new Map(), coached: new Set(), busy: false, result: null };
+                   runs: new Map(), coached: new Set(), busy: false, result: null,
+                   maskBefore: 0, ledger: "", ledgerStep: 0 };
     this.pendingApprovals = new Map();
     if (opts.on) this.on(opts.on);   // a listener from the start, so it sees "ready" too
   }
@@ -63,7 +64,7 @@ export class Session {
   /** A message from the person. The first one is the task. Runs the loop until done, idle, interrupt or max steps. */
   async send(text) {
     if (this.state.busy) throw new Error("busy: interrupt first, or wait for idle");
-    if (!this.state.task) this.state.task = text;
+    if (!this.state.task) { this.state.task = text; this.state.ledger = ledgerText(this.state); }   // the task alone needs no reminder yet
     this.transcript.push({ role: "user", content: text });
     return this.#loop();
   }
@@ -85,9 +86,7 @@ export class Session {
     try {
       while (this.state.step < this.opts.maxSteps) {
         if (this.interrupted) { this.#emit({ type: "interrupted" }); return this.#idle(); }
-        const appendOnly = this.worker.spec.provider === "anthropic";   // edited history invalidates replayed thinking
-        const msgs = view(this.transcript, { soft: this.worker.spec.soft, keep: this.opts.keep, lastPrompt: this.state.lastPrompt, appendOnly,
-                                             ledger: this.transcript.length > 2 && !appendOnly ? ledgerText(this.state) : "" });
+        const msgs = this.#view();
         this.ac = new AbortController();
         let r;
         try { r = await this.worker.chat(msgs, TOOLS, { signal: this.ac.signal }); }
@@ -146,6 +145,22 @@ export class Session {
       this.#emit({ type: "error", message: String(e.message || e) });
       return this.#finish(`error: ${e.message || e}`, "error");
     } finally { this.state.busy = false; }
+  }
+
+  /** The append-only view (see context.js): sticky masking under pressure, a ledger attached only when it changed. */
+  #view() {
+    const before = this.state.maskBefore;
+    this.state.maskBefore = nextMaskBefore(this.transcript, { soft: this.worker.spec.soft, lastPrompt: this.state.lastPrompt, current: before, keep: this.opts.keep });
+    if (this.state.maskBefore > before) this.#emit({ type: "status", note: `masked old outputs (context at ${Math.round(100 * this.state.lastPrompt / this.worker.spec.soft)}% of ${Math.round(this.worker.spec.soft / 1000)}K)`, model: this.worker.name, step: this.state.step });
+    const last = this.transcript.at(-1);
+    if (this.transcript.length > 2 && last.role !== "assistant" && !last._ledger) {
+      const l = ledgerText(this.state);
+      if (l !== this.state.ledger || this.state.step - this.state.ledgerStep >= LEDGER_EVERY) {
+        last._ledger = this.state.step - this.state.ledgerStep >= LEDGER_EVERY ? `${l} | step ${this.state.step}` : l;
+        this.state.ledger = l; this.state.ledgerStep = this.state.step;
+      }
+    }
+    return view(this.transcript, { maskBefore: this.state.maskBefore });
   }
 
   #toolResult(tc, res, step) {

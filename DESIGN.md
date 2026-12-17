@@ -48,8 +48,11 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   | lfm3 1.7B on the NPU (FastFlowLM) | 128K (`flm serve -c 131072`; the model itself does 262K) | none hard; turns slow past ~30K | measured 2026-12-16: needle found at 8K/31K/62K/123K; ~13 s per turn at 8K, ~67 s at 62K even with the prefix cache |
   | Claude Haiku 5.5 | 1M | **~90K** | $0.10 / $0.50 per MTok up to 100K prompt tokens, $0.50 / $2.50 above (5x, whole request); its tokenizer counts ~30% more tokens for the same text |
   | others | from the endpoint | per model | |
-- **Mask old tool outputs** after N turns (`[output of step 4: 312 lines, in /work/.out/4]`); everything stays on disk.
-- **A ledger** kept by the harness (task, files touched, checks passed or failed), re-injected near the top.
+- **Append-only view**, so every provider's prompt cache keeps working: nothing already sent changes later.
+- **Mask old tool outputs** in one go when the context passes 70% of the soft budget, all but the last 2
+  (`[output of step 4 masked: 312 lines, exit 0; full text in /work/.out/4]`), and they stay masked. Everything stays on disk.
+- **A ledger** kept by the harness (task, files touched, checks passed or failed), attached to the latest message
+  when it changes or every 10 steps, and left there.
 - A structured summary only past ~100K, written by the coach model, not the small worker.
 
 ## 6. Models and the coach
@@ -92,7 +95,12 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   input) Haiku costs about the same as lfm3; the local model's value is free, offline and private.
 - `aits -p` on the NPU (2026-12-17): lfm3 fixed the smoke bug but took 353 s, nearly all of it one ~9K-token
   plain-text planning ramble with no tool call (`think:false` doesn't stop it thinking out loud). Replies are now
-  capped at 2048 tokens for lfm3, and a cut-off reply gets a one-line "act now" nudge. FLM reported only 566 of
-  9419 prompt tokens cached on the next call, so the prefix cache missed: worth checking which part of the view
-  changes between calls.
-
+  capped at 2048 tokens for lfm3, and a cut-off reply gets a one-line "act now" nudge.
+- FastFlowLM's prompt cache (bench/flmcache.mjs, 2026-12-17): it reuses a cache only when the new prompt starts with
+  an **earlier request's whole prompt**, verbatim. A match that ends inside a message doesn't count, and a request
+  that adds fewer than ~128 new tokens isn't saved (the next one picks it up). It keeps several earlier prompts, not
+  just the last. aits used to break this every call (a ledger riding on the moving last message, and keep-4 masking
+  rewriting an old output each step), so every call re-read everything after the system block (566 of 9.4K tokens
+  cached). The view is now append-only for every provider: the ledger is attached once and stays, masking is sticky
+  and happens in one go at 70% of the soft budget. Result: each call reuses the previous prompt in full
+  (566 -> 745 -> 991 -> 1168 -> 1409), ~1.3 s prefill per step instead of re-reading the whole transcript.
