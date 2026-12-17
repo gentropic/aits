@@ -1,0 +1,108 @@
+// The sandbox: unkernel (Linux in wasm), Alpine + python3, jq and GNU tools, snapshotted once and restored per session.
+// Network closed by default (DNS refused too); prepare() opens it only to the Alpine mirror, to install packages.
+// /work is a host-side MemoryFs; full tool outputs are spilled to /work/.out/N.
+// Adapted from the unharness lab's sandbox.mjs (agents/lab/bench/unkernel), which hardened it over 8 rounds.
+import { createKernel, fetchDistro, directBackend, policyBackend, encodeSnapshot, decodeSnapshot, MemoryFs } from "unkernel";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+
+export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreutils", "findutils", "diffutils", "patch", "less", "file"];
+const MIRROR = "dl-cdn.alpinelinux.org";
+const ENV = { PYTHONPATH: "/work", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user" };
+const SAFE = "PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH; ";
+const sh = (vm, script, args = [], opts = {}) => vm.exec("/bin/sh", ["-c", SAFE + script, "sh", ...args], opts);
+
+export const cacheDir = () => process.env.AITS_CACHE || join(homedir(), ".cache", "aits");
+const snapPath = (name) => join(cacheDir(), `${name}.snap`);
+
+// one policy for boot and restore (a restore needs the same devices); `gate` opens it during prepare only
+const gate = { open: false };
+const direct = directBackend();
+const inner = Object.assign(Object.create(direct), {
+  lookup: (name, ...rest) => gate.open && name === MIRROR ? direct.lookup(name, ...rest)
+    : Promise.reject(Object.assign(new Error(`DNS lookup refused: ${name}`), { code: "ENOTFOUND" })),
+});
+const net = policyBackend(inner, ({ name }) => gate.open && name === MIRROR, { connectByName: true });
+
+let distro;
+const getDistro = async () => (distro ??= await fetchDistro("alpine"));
+
+/** Build the base snapshot once (needs the network, ~1 min); later calls return the cached path. */
+export async function prepare({ name = "base", extra = [], memoryMiB = 1024, force = false, log = () => {} } = {}) {
+  const path = snapPath(name);
+  if (existsSync(path) && !force) return path;
+  mkdirSync(cacheDir(), { recursive: true });
+  log(`building sandbox snapshot ${path} (one-time: Alpine + ${[...PACKAGES, ...extra].length} packages)`);
+  gate.open = true;
+  try {
+    const vm = await createKernel({ distro: await getDistro(), net, memoryMiB });
+    const r = await vm.exec("sudo", ["apk", "add", "-q", ...PACKAGES, ...extra]);
+    if (r.exitCode !== 0) throw new Error(`apk add failed: ${r.stderr}`);
+    // the agent gets no sudo: unkernel's doas rule lets `user` in without a password; remove it
+    await vm.exec("/bin/sh", ["-c", "rm -f /etc/doas.d/kw-user.conf; delgroup user wheel 2>/dev/null; true"], { user: "root" });
+    const su = await vm.exec("/bin/sh", ["-c", "sudo -n true 2>&1; echo rc=$?"]);
+    if (/rc=0\s*$/.test(su.stdout)) throw new Error("the agent user can still sudo");
+    gate.open = false;
+    await vm.snapshot({ commit: (s) => writeFileSync(path, encodeSnapshot(s)) });
+  } finally { gate.open = false; }
+  return path;
+}
+
+const HEAD = 3000, TAIL = 1000;   // what the model sees of one output; the rest is spilled to /work/.out/N
+export function clip(text, spillPath) {
+  if (text.length <= HEAD + TAIL + 200) return text;
+  const lines = text.split("\n").length;
+  return `${text.slice(0, HEAD)}\n... [${text.length} chars, ${lines} lines in all; full output in ${spillPath}] ...\n${text.slice(-TAIL)}`;
+}
+
+/** Restore a sandbox from the snapshot. files: {relative path under /work: content}; commands: {name: fn} host commands. */
+export async function open({ name = "base", memoryMiB = 1024, files = {}, commands = {} } = {}) {
+  const snap = decodeSnapshot(readFileSync(await prepare({ name, memoryMiB })));
+  const t0 = performance.now();
+  const vm = await createKernel({ distro: await getDistro(), net, memoryMiB, restore: snap });
+  const fs = new MemoryFs();
+  for (const [p, c] of Object.entries(files)) fs.writeFile(p.startsWith("/") ? p : `/${p}`, c);
+  await vm.mount("/work", fs);
+  for (const [cmd, fn] of Object.entries(commands)) await vm.addCommand(cmd, fn);
+  let spills = 0, mark = 0;
+
+  const box = {
+    vm, fs, openMs: performance.now() - t0,
+    /** Run a script. Returns {exitCode, output (clipped), full, spill, ms, timedOut}. */
+    async run(code, lang = "sh", { timeoutS = 120, asRoot = false } = {}) {
+      const py = lang === "py" || lang === "python";
+      const path = `/tmp/aits-${randomBytes(4).toString("hex")}.${py ? "py" : "sh"}`;
+      await sh(vm, 'cat > "$1"', [path], { input: code });
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), (timeoutS + 5) * 1000);
+      const t = performance.now();
+      let r;
+      try {
+        r = await vm.exec("/usr/bin/timeout", [String(timeoutS), py ? "/usr/bin/python3" : "/bin/bash", path],
+          { cwd: "/work", env: ENV, signal: ac.signal, maxBuffer: 16 << 20, ...(asRoot ? { user: "root" } : {}) });
+      } catch (e) {
+        r = { exitCode: null, stdout: "", stderr: String(e.message || e) };
+      } finally { clearTimeout(timer); sh(vm, 'rm -f "$1"', [path]).catch(() => {}); }
+      const full = (r.stdout || "") + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "");
+      const spill = `/work/.out/${++spills}`;
+      fs.writeFile(`/.out/${spills}`, full);
+      return { exitCode: r.exitCode, output: clip(full, spill), full, spill, ms: performance.now() - t,
+               timedOut: r.exitCode === 124 || r.signal === 15 };
+    },
+    async read(p) { const r = await sh(vm, 'cat "$1"', [abs(p)], { maxBuffer: 32 << 20 }); if (r.exitCode) throw new Error(r.stderr.trim() || `cannot read ${p}`); return r.stdout; },
+    async write(p, s) { const r = await sh(vm, 'mkdir -p "$(dirname "$1")" && cat > "$1"', [abs(p)], { input: s }); if (r.exitCode) throw new Error(r.stderr.trim() || `cannot write ${p}`); },
+    /** Image files under /work changed since the last call (for front ends that can show them). */
+    async newImages() {
+      const r = await sh(vm, `touch /tmp/.aits-mark-${mark + 1}; [ -e /tmp/.aits-mark-${mark} ] && find /work -path /work/.out -prune -o -type f \\( -name '*.png' -o -name '*.jpg' -o -name '*.jpeg' -o -name '*.gif' -o -name '*.svg' \\) -newer /tmp/.aits-mark-${mark} -print`);
+      mark++;
+      return r.stdout.split("\n").filter(Boolean);
+    },
+    async close() { try { await vm.exec("/sbin/poweroff", [], { user: "root" }); } catch { } try { vm.stop?.(); } catch { } },
+  };
+  await box.newImages();   // set the first mark
+  return box;
+}
+
+const abs = (p) => { p = String(p ?? ""); return p.startsWith("/") ? p : `/work/${p}`; };

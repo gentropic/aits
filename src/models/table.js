@@ -1,0 +1,41 @@
+// Models aits knows by short name: provider, endpoint, prices (USD per 1M tokens) and the context budget
+// (window = hard limit; soft = where cost or speed turns bad, which masking tries to stay under).
+// Keys: env var, else ~/.config/aits/keys/<provider>.key. Any other model: "openrouter:<id>" or "openai:<url>#<id>".
+import { readFileSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { chatOpenAI } from "./openai.js";
+import { chatAnthropic } from "./anthropic.js";
+
+const OR = "https://openrouter.ai/api/v1/chat/completions";
+export const MODELS = {
+  // FastFlowLM on the laptop NPU: start it with `flm serve lfm3:1.7b -c 131072` (port from `flm port`, or AITS_FLM_URL)
+  lfm3: { provider: "local", model: "lfm3:1.7b", endpoint: () => process.env.AITS_FLM_URL || "http://127.0.0.1:52625/v1/chat/completions",
+          window: 131_072, soft: 30_000, body: { reasoning_effort: "none", think: false }, price: { in: 0, out: 0 } },
+  "lfm3-or": { provider: "openrouter", model: "liquid/lfm-3-1.7b:free", endpoint: () => OR, window: 131_072, soft: 30_000, price: { in: 0, out: 0 } },
+  haiku: { provider: "anthropic", model: "claude-haiku-5-5", window: 1_000_000, soft: 90_000,
+           price: { in: 0.10, out: 0.50, read: 0.01, write: 0.125, longIn: 0.50, longOut: 2.50, longAt: 100_000 } },
+  sonnet: { provider: "anthropic", model: "claude-sonnet-5-5", window: 1_000_000, soft: 200_000, price: { in: 2, out: 10, read: 0.10, write: 2.50 } },
+  qwen4: { provider: "openrouter", model: "qwen/qwen4-35b-a3b", endpoint: () => OR, window: 262_144, soft: 100_000, price: { in: 0.024, out: 0.144 } },
+};
+
+const ENVS = { anthropic: "ANTHROPIC_API_KEY", openrouter: "OPENROUTER_API_KEY", local: "AITS_LOCAL_KEY", openai: "OPENAI_API_KEY" };
+export function keyFor(provider) {
+  if (process.env[ENVS[provider]]) return process.env[ENVS[provider]];
+  const f = join(process.env.AITS_CONFIG || join(homedir(), ".config", "aits"), "keys", `${provider}.key`);
+  return existsSync(f) ? readFileSync(f, "utf8").trim() : null;
+}
+
+/** Resolve a model name to { name, spec, chat(messages, tools, {signal, maxTokens}) }. */
+export function resolveModel(name) {
+  let spec = MODELS[name];
+  if (!spec && name.startsWith("openrouter:")) spec = { provider: "openrouter", model: name.slice(11), endpoint: () => OR, window: 128_000, soft: 64_000 };
+  if (!spec && name.startsWith("openai:")) { const [url, id] = name.slice(7).split("#"); spec = { provider: "openai", model: id, endpoint: () => url, window: 128_000, soft: 64_000 }; }
+  if (!spec) throw new Error(`unknown model "${name}" (known: ${Object.keys(MODELS).join(", ")}, or openrouter:<id>, openai:<url>#<id>)`);
+  const key = keyFor(spec.provider);
+  if (spec.provider !== "local" && !key) throw new Error(`no API key for ${spec.provider}: set ${ENVS[spec.provider]} or write ~/.config/aits/keys/${spec.provider}.key`);
+  const chat = spec.provider === "anthropic"
+    ? (messages, tools, o = {}) => chatAnthropic({ key, model: spec.model, messages, tools, price: spec.price, ...o })
+    : (messages, tools, o = {}) => chatOpenAI({ endpoint: spec.endpoint(), key, model: spec.model, messages, tools, body: spec.body, price: spec.price, ...o });
+  return { name, spec, chat };
+}

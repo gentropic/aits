@@ -1,0 +1,215 @@
+// A session: one sandbox, one worker model, an optional coach, a transcript. Commands in, events out.
+//
+//   const s = await Session.create({ model: "lfm3", coach: "haiku", files: {...}, check: "pytest -q" });
+//   s.send("fix the failing test");
+//   for await (const ev of s.events) { ... }      // or s.on(ev => ...)
+//
+// Events: {type: "thinking"|"text"|"step.start"|"step.end"|"image"|"coach"|"status"|"check"|"approval.request"
+//          |"idle"|"done"|"interrupted"|"error", ...}. No terminal, no I/O of its own: front ends render events.
+import { appendFileSync } from "node:fs";
+import { open as openSandbox } from "../sandbox/unkernel.js";
+import { resolveModel } from "../models/table.js";
+import { TOOLS, execTool } from "./tools.js";
+import { view, ledgerText } from "./context.js";
+import { coachHint } from "./coach.js";
+
+const SYSTEM = `You work in a Linux sandbox (Alpine, cwd /work, bash, python3, jq and GNU tools, no network) through tools:
+run (execute a sh or py script), edit (replace an exact string in a file), write (create a file), done (finish).
+Work in small verified steps: look before you change things, run what you wrote, read errors carefully.
+Long outputs are cut and saved to a file: grep or head that file instead of printing everything again.
+When the task is complete, call done with a short summary and the result.`;
+
+class Queue {
+  constructor() { this.items = []; this.waiters = []; this.closed = false; this.listeners = []; }
+  push(ev) {
+    for (const l of this.listeners) { try { l(ev); } catch { } }
+    if (this.waiters.length) this.waiters.shift()({ value: ev, done: false }); else this.items.push(ev);
+  }
+  close() { this.closed = true; for (const w of this.waiters.splice(0)) w({ value: undefined, done: true }); }
+  [Symbol.asyncIterator]() {
+    return { next: () => this.items.length ? Promise.resolve({ value: this.items.shift(), done: false })
+      : this.closed ? Promise.resolve({ value: undefined, done: true }) : new Promise((r) => this.waiters.push(r)) };
+  }
+}
+
+export class Session {
+  static async create(opts = {}) {
+    const s = new Session(opts);
+    s.worker = resolveModel(opts.model || "lfm3");
+    s.coachModel = opts.coach ? resolveModel(opts.coach) : null;
+    s.box = await openSandbox({ files: opts.files || {}, commands: s.#wrapCommands(opts.commands || {}) });
+    s.#emit({ type: "ready", model: s.worker.name, coach: s.coachModel?.name || null, openMs: Math.round(s.box.openMs) });
+    return s;
+  }
+
+  constructor(opts) {
+    this.opts = { maxSteps: 40, maxChecks: 5, keep: 4, ...opts };
+    this.events = new Queue();
+    this.transcript = [{ role: "system", content: opts.system || SYSTEM }];
+    this.state = { task: "", step: 0, files: new Set(), checks: [], cost: 0, coachCost: 0, lastPrompt: 0, started: Date.now(),
+                   runs: new Map(), coached: new Set(), busy: false, result: null };
+    this.pendingApprovals = new Map();
+  }
+
+  on(listener) { this.events.listeners.push(listener); return this; }
+
+  #emit(ev) {
+    ev.t = Date.now() - this.state.started;
+    if (this.opts.logFile) { try { appendFileSync(this.opts.logFile, JSON.stringify(ev) + "\n"); } catch { } }
+    this.events.push(ev);
+  }
+
+  /** A message from the person. The first one is the task. Runs the loop until done, idle, interrupt or max steps. */
+  async send(text) {
+    if (this.state.busy) throw new Error("busy: interrupt first, or wait for idle");
+    if (!this.state.task) this.state.task = text;
+    this.transcript.push({ role: "user", content: text });
+    return this.#loop();
+  }
+
+  /** Stop after the current model call or tool step. */
+  interrupt() { this.interrupted = true; this.ac?.abort(); }
+
+  /** Ask the coach now (the person pressed c). */
+  async coach(reason = "the person asked for a hint") { return this.#coach(reason); }
+
+  /** Answer an approval.request. */
+  approve(id, yes) { const p = this.pendingApprovals.get(id); if (p) { this.pendingApprovals.delete(id); p(!!yes); } }
+
+  async close() { await this.box?.close(); this.events.close(); }
+
+  // ---------------------------------------------------------------- the loop
+  async #loop() {
+    this.state.busy = true; this.interrupted = false;
+    try {
+      while (this.state.step < this.opts.maxSteps) {
+        if (this.interrupted) { this.#emit({ type: "interrupted" }); return this.#idle(); }
+        const appendOnly = this.worker.spec.provider === "anthropic";   // edited history invalidates replayed thinking
+        const msgs = view(this.transcript, { soft: this.worker.spec.soft, keep: this.opts.keep, lastPrompt: this.state.lastPrompt, appendOnly,
+                                             ledger: this.transcript.length > 2 && !appendOnly ? ledgerText(this.state) : "" });
+        this.ac = new AbortController();
+        let r;
+        try { r = await this.worker.chat(msgs, TOOLS, { signal: this.ac.signal }); }
+        catch (e) { if (e.name === "AbortError" || this.interrupted) { this.#emit({ type: "interrupted" }); return this.#idle(); } throw e; }
+        this.state.lastPrompt = r.usage.prompt_tokens || this.state.lastPrompt;
+        this.state.cost += r.usage.cost || 0;
+        if (r.msg.reasoning) this.#emit({ type: "thinking", text: r.msg.reasoning });
+        if (r.msg.content) this.#emit({ type: "text", text: r.msg.content });
+        this.transcript.push({ role: "assistant", content: r.msg.content || "", ...(r.msg.tool_calls ? { tool_calls: r.msg.tool_calls } : {}),
+                               ...(r.msg._raw ? { _raw: r.msg._raw } : {}), reasoning: r.msg.reasoning || undefined });
+        this.#status(r);
+        if (!r.msg.tool_calls) {
+          // a plain reply: headless sessions take it as the answer; interactive ones wait for the person
+          if (this.opts.interactive) return this.#idle();
+          if (this.opts.check) {            // a plain answer still has to pass the check
+            const fin = await this.#done(null, { summary: r.msg.content || "" });
+            if (fin) return fin;
+            continue;
+          }
+          return this.#finish(r.msg.content || "(no answer)", "text");
+        }
+        for (const [i, tc] of r.msg.tool_calls.entries()) {
+          if (this.interrupted) {
+            for (const rest of r.msg.tool_calls.slice(i)) this.#toolResult(rest, { text: "[not run: interrupted by the person]", exit: null });
+            break;
+          }
+          let args = {};
+          try { args = JSON.parse(tc.function.arguments || "{}"); }
+          catch { this.#toolResult(tc, { text: "error: arguments were not valid JSON; send a JSON object", exit: 2 }); continue; }
+          const name = tc.function.name;
+          if (name === "done") {
+            const fin = await this.#done(tc, args);
+            if (fin) return fin;
+            continue;
+          }
+          const step = ++this.state.step;
+          this.#emit({ type: "step.start", step, tool: name, args });
+          let res;
+          try { res = await execTool(this.box, name, args); }
+          catch (e) { res = { text: `error: ${e.message || e}`, exit: 1 }; }
+          if ((name === "edit" || name === "write") && res.exit === 0) this.state.files.add(args.path);
+          this.#emit({ type: "step.end", step, tool: name, exit: res.exit, output: res.text, spill: res.spill || null, ms: Math.round(res.ms || 0) });
+          this.#toolResult(tc, res, step);
+          for (const path of await this.box.newImages().catch(() => [])) this.#emit({ type: "image", step, path });
+          if (name === "run") await this.#watchRepeats(args);
+        }
+      }
+      return this.#finish(`stopped: reached ${this.opts.maxSteps} steps`, "max_steps");
+    } catch (e) {
+      this.#emit({ type: "error", message: String(e.message || e) });
+      return this.#finish(`error: ${e.message || e}`, "error");
+    } finally { this.state.busy = false; }
+  }
+
+  #toolResult(tc, res, step) {
+    this.transcript.push({ role: "tool", tool_call_id: tc.id, content: res.text, _step: step, _full: res.full, _exit: res.exit, _spill: res.spill });
+  }
+
+  async #done(tc, args) {
+    const summary = String(args.summary ?? "");
+    const reply = (text, exit) => tc ? this.#toolResult(tc, { text, exit }) : this.transcript.push({ role: "user", content: `[aits] ${text}` });
+    if (!this.opts.check) { reply("ok", 0); return this.#finish(summary, "done"); }
+    const r = await this.box.run(this.opts.check, "sh", { timeoutS: this.opts.checkTimeoutS || 300 });
+    const ok = r.exitCode === 0;
+    this.state.checks.push({ ok, exit: r.exitCode });
+    this.#emit({ type: "check", ok, exit: r.exitCode, output: r.output.slice(0, 2000), n: this.state.checks.length });
+    if (ok) { if (tc) reply("check passed", 0); return this.#finish(summary, "done"); }
+    const first = r.full.split("\n").filter((l) => l.trim()).slice(0, 30).join("\n");
+    reply(`the check (${this.opts.check}) FAILED, so the task is not done yet. First lines:\n${first}\nKeep going; call done when it passes.`, 1);
+    const fails = this.state.checks.filter((c) => !c.ok).length;
+    if (fails >= this.opts.maxChecks) return this.#finish(summary, "check_failed");
+    if (fails === 2) await this.#coach("the check failed twice");
+    return null;
+  }
+
+  async #watchRepeats(args) {
+    const k = `${args.lang}:${String(args.code).replace(/\s+/g, " ").trim()}`;
+    const n = (this.state.runs.get(k) || 0) + 1;
+    this.state.runs.set(k, n);
+    if (n >= 3 && !this.state.coached.has(k)) { this.state.coached.add(k); await this.#coach("the worker ran the same command 3 times"); }
+  }
+
+  async #coach(reason) {
+    if (!this.coachModel) return null;
+    try {
+      const { hint, cost } = await coachHint(this.coachModel, this.state.task, this.transcript, reason);
+      this.state.coachCost += cost;
+      if (!hint) return null;
+      this.#emit({ type: "coach", reason, hint, cost });
+      this.transcript.push({ role: "user", content: `[coach] ${hint}` });
+      return hint;
+    } catch (e) { this.#emit({ type: "error", message: `coach failed: ${e.message || e}` }); return null; }
+  }
+
+  #status(r) {
+    this.#emit({ type: "status", model: this.worker.name, step: this.state.step, prompt: r.usage.prompt_tokens, completion: r.usage.completion_tokens,
+                 soft: this.worker.spec.soft, window: this.worker.spec.window, cost: +(this.state.cost + this.state.coachCost).toFixed(5),
+                 elapsedMs: Date.now() - this.state.started, callMs: Math.round(r.ms) });
+  }
+
+  #finish(summary, reason) {
+    this.state.result = { summary, reason, steps: this.state.step, cost: this.state.cost + this.state.coachCost, coachCost: this.state.coachCost,
+                          checks: this.state.checks, elapsedMs: Date.now() - this.state.started };
+    this.#emit({ type: "done", ...this.state.result });
+    return this.state.result;
+  }
+
+  #idle() { this.#emit({ type: "idle" }); return null; }
+
+  // host commands: {name: fn} or {name: {fn, sideEffect: true, describe(c)}}; side effects wait for approve()
+  #wrapCommands(commands) {
+    const out = {};
+    for (const [name, c] of Object.entries(commands)) {
+      const spec = typeof c === "function" ? { fn: c } : c;
+      out[name] = !spec.sideEffect ? spec.fn : async (call) => {
+        const id = `${name}-${Date.now()}`;
+        const yes = await new Promise((resolve) => {
+          this.pendingApprovals.set(id, resolve);
+          this.#emit({ type: "approval.request", id, command: name, args: call.args, describe: spec.describe?.(call) || `${name} ${call.args.join(" ")}` });
+        });
+        return yes ? spec.fn(call) : `${name}: refused by the person\n`;
+      };
+    }
+    return out;
+  }
+}

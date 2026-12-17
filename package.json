@@ -1,0 +1,13 @@
+{
+  "name": "aits",
+  "version": "0.0.1",
+  "description": "Agent in the shell: a model, a Linux sandbox, a person who can undo",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "unkernel": "^0.3.0-261202-b033dc7"
+  }
+}
