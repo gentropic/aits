@@ -13,12 +13,15 @@ import { randomBytes, createHash } from "node:crypto";
 // numpy + Pillow (from Alpine's community repo): images and arrays without hand-written PNG bytes. Measured
 // 2026-12-17: snapshot 112 -> 178 MB, open 190 -> 270 ms, `import PIL` ~2.7 s, `import numpy` ~3.1 s in the guest.
 // git, ripgrep, sqlite, graphviz, tree, nodejs: measured 2026-12-17 at 0.03-0.3 s a run (node 1.3 s), so cheap to carry.
+// matplotlib, pandas, scipy (Arthur, 2026-12-17: "if it's slow to import, that's fine"): ~18 / 10 / 20 s a run.
 export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreutils", "findutils", "diffutils", "patch", "less", "file",
-                         "py3-numpy", "py3-pillow", "git", "ripgrep", "sqlite", "graphviz", "tree", "nodejs"];
+                         "py3-numpy", "py3-pillow", "git", "ripgrep", "sqlite", "graphviz", "tree", "nodejs",
+                         "py3-matplotlib", "py3-pandas", "py3-scipy"];
 // the snapshot's name carries the package list, so changing it builds a new one (and prepare() drops the old ones)
 const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).digest("hex").slice(0, 8)}`;
 const MIRROR = "dl-cdn.alpinelinux.org";
-const ENV = { PYTHONPATH: "/work", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user" };
+const ENV = { PYTHONPATH: "/work", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user",
+              MPLBACKEND: "Agg" };   // matplotlib writes files only; plt.show() can't go looking for a display
 const SAFE = "PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH; ";
 const sh = (vm, script, args = [], opts = {}) => vm.exec("/bin/sh", ["-c", SAFE + script, "sh", ...args], opts);
 
@@ -53,6 +56,8 @@ export async function prepare({ name = BASE, extra = [], memoryMiB = 1024, force
     await vm.exec("/bin/sh", ["-c", "grep -q '/community$' /etc/apk/repositories || sed -n 's#/main$#/community#p' /etc/apk/repositories >> /etc/apk/repositories"], { user: "root" });
     const r = await vm.exec("sudo", ["apk", "add", "-q", ...PACKAGES, ...extra]);
     if (r.exitCode !== 0) throw new Error(`apk add failed: ${r.stderr}`);
+    // matplotlib builds a font cache on its first import (in the user's ~/.cache): build it now, once, into the snapshot
+    await vm.exec("/usr/bin/python3", ["-c", "import matplotlib.pyplot"], { env: ENV, cwd: "/home/user" });
     // the agent gets no sudo: unkernel's doas rule lets `user` in without a password; remove it
     await vm.exec("/bin/sh", ["-c", "rm -f /etc/doas.d/kw-user.conf; delgroup user wheel 2>/dev/null; true"], { user: "root" });
     const su = await vm.exec("/bin/sh", ["-c", "sudo -n true 2>&1; echo rc=$?"]);

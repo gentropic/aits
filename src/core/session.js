@@ -16,10 +16,12 @@ import { coachHint } from "./coach.js";
 const SYSTEM = `You work in a Linux sandbox (Alpine, cwd /work) through tools:
 run (execute a sh or py script), edit (replace an exact string in a file), write (create a file), done (finish).
 Installed: bash, GNU tools, jq, git, rg (ripgrep), sqlite3, dot (graphviz), tree, node, and python3 with its standard
-library plus numpy and Pillow (PIL); nothing else. There is NO network: pip, npm install, apk, apt and downloads all
-fail, so never try to install anything; use what is there.
+library plus numpy, pandas, scipy, matplotlib and Pillow (PIL); nothing else. There is NO network: pip, npm install,
+apk, apt and downloads all fail, so never try to install anything; use what is there. (Importing matplotlib, pandas or
+scipy takes 10-20 s here; that's normal, don't retry.)
 Images: a PNG or JPEG you save under /work is shown to the person in their terminal right away, so to show an
-image, just save it (Pillow: Image.fromarray(array).save("/work/name.png")). You can't see images yourself.
+image or a plot, just save it (plt.savefig("/work/name.png"), or Image.fromarray(a).save(...)); plt.show() shows
+nothing. You can't see images yourself.
 Work in small verified steps: look before you change things, run what you wrote, read errors carefully.
 Long outputs are cut and saved to a file: grep or head that file instead of printing everything again.
 When the task is complete, call done with a short summary and the result.`;
