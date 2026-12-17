@@ -9,6 +9,8 @@ import { dirname, join } from "node:path";
 import { prepareSandbox, Session, MODELS } from "../index.js";
 import { keyFor } from "../models/table.js";
 import { decodePNG, fit, toSixel, toHalfBlocks } from "./image.js";
+import { SessionStore } from "../core/store.js";
+import { tilde, ago } from "./picker.js";
 
 const out = process.stdout;
 const NO_COLOR = !!process.env.NO_COLOR;
@@ -96,18 +98,21 @@ async function probeTerminal() {
   return { images: env === "off" ? "off" : sixel ? "sixel" : "blocks", cellW: cell ? +cell[2] : 10, cellH: cell ? +cell[1] : 20 };
 }
 
-const HELP_TEXT = `commands: /exit (or /quit, /q, an empty line) · /help
+const HELP_TEXT = `commands: /undo (take back the last turn: files and conversation) · /exit (or /quit, /q, an empty line) · /help
 while it works: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits
-anything else you type is the next message to the model`;
+anything else you type is the next message to the model
+sessions are saved: aits --continue (latest in this folder), aits --resume [words] (any, from anywhere)`;
 
 // ---------------------------------------------------------------- the session
 export async function runTUI(o) {
   const term = await probeTerminal();
-  const coach = o.coach === "none" ? null : o.coach ?? (MODELS[o.model]?.provider !== "anthropic" && keyFor("anthropic") ? "haiku" : null);
+  const resumed = o.resume || null;   // a session meta from the picker, or null for a new session
+  if (resumed && !o.modelGiven) o.model = resumed.model;
+  const coach = o.coach === "none" ? null : o.coach ?? (resumed ? resumed.coach : MODELS[o.model]?.provider !== "anthropic" && keyFor("anthropic") ? "haiku" : null);
   await prepareSandbox({ log: (m) => screen.print(dim(m)) });
 
   const st = { phase: "starting", step: 0, prompt: 0, soft: 0, window: 0, cost: 0, t0: Date.now(), spin: 0, lastSpill: null, lastFull: null, interrupts: 0 };
-  let s;
+  let s, store;
   const statusLine = () => {
     const sp = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[st.spin % 10];
     const ctx = st.soft ? `ctx ${(st.prompt / 1000).toFixed(1)}K/${Math.round(st.soft / 1000)}K` : "";
@@ -197,12 +202,13 @@ export async function runTUI(o) {
   const keysOff = () => { process.stdin.off("keypress", onKey); process.stdin.setRawMode(false); process.stdin.pause(); };
 
   // the next message, with line editing, when the agent waits
-  const ask = () => new Promise((done) => {
+  const ask = (prefill = "") => new Promise((done) => {
     const rl = readline.createInterface({ input: process.stdin, output: out, terminal: true, historySize: 100 });
     let answered = false;
     rl.on("SIGINT", () => { answered = true; rl.close(); done(null); });
     rl.on("close", () => { if (!answered) done(null); });
     rl.question(bold("› "), (a) => { answered = true; rl.close(); done(a.trim() || null); });
+    if (prefill) rl.write(prefill);
   });
 
   const quit = async (code = 0) => {
@@ -210,6 +216,7 @@ export async function runTUI(o) {
     try { keysOff(); } catch { }
     if (o.out && s) copyOut();
     await s?.close().catch(() => {});
+    if (store?.meta.turns) out.write(dim(`session saved · aits --resume ${store.meta.id}  (or aits --continue in ${tilde(store.meta.anchor)})\n`));
     process.exit(code);
   };
   function copyOut() {
@@ -218,17 +225,51 @@ export async function runTUI(o) {
     if (kept.length) out.write(dim(`wrote ${kept.length} file${kept.length === 1 ? "" : "s"} to ${o.out}: ${kept.map((c) => c.path).join(", ")}\n`));
   }
 
-  s = await Session.create({ model: o.model, coach, files: o.files, check: o.check, maxSteps: o.maxSteps, logFile: o.log, interactive: true, on: onEvent });
-  let msg = o.task, note = o.inputNote || "";   // the input-files note rides on the first message
+  // the session on disk: new, anchored to this folder, or the one being resumed (locked to this process either way)
+  if (resumed) store = SessionStore.open(resumed.id);
+  else store = SessionStore.create({ anchor: process.cwd(), model: o.model, coach, check: o.check });
+  store.lock();
+  const cp = resumed ? store.load() : null;
+  s = await Session.create({ model: o.model, coach, files: o.files, check: o.check ?? resumed?.check ?? undefined, maxSteps: o.maxSteps,
+                             logFile: o.log, interactive: true, on: onEvent, restore: cp || undefined });
+  if (!resumed) store.checkpoint(0, s.checkpoint());
+  else recap(cp);
+
+  function recap(cp) {
+    const m = store.meta;
+    screen.print(bold(`resumed: ${m.title}`) + dim(` · anchored to ${tilde(m.anchor)} · ${m.turns} turn${m.turns === 1 ? "" : "s"} · last ${ago(m.updated)}`));
+    const t = cp.transcript;
+    const lastUser = [...t].reverse().find((x) => x.role === "user" && !/^\[(aits|coach)\]/.test(x.content));
+    const lastSaid = [...t].reverse().find((x) => x.role === "assistant" && x.content?.trim());
+    if (lastUser) screen.print(dim("you: ") + wrap(lastUser.content.replace(/\n\n\((Input files|The piped input).*$/s, ""), proseW() - 5).split("\n").slice(0, 4).join("\n"));
+    if (lastSaid) screen.print(dim("it:  ") + md(wrap(lastSaid.content, proseW() - 5)).split("\n").slice(0, 6).join("\n"));
+  }
+
+  async function undo() {
+    const n = s.state.turns;
+    if (!n) { screen.print(dim("  nothing to undo")); return ""; }
+    const prev = store.load(n - 1);
+    if (!prev) { screen.print(red(`  can't undo: turn ${n - 1} isn't saved`)); return ""; }
+    const said = s.transcript[prev.transcript.length]?.content || "";
+    await s.restoreTo(prev);
+    store.truncate(n - 1);
+    st.step = s.state.step; st.cost = s.state.cost + s.state.coachCost;
+    screen.print(yellow(`  undid turn ${n}`) + dim(" (files and conversation); your message is back in the prompt"));
+    return String(said).replace(/\n\n\((Input files|The piped input).*$/s, "");
+  }
+
+  let msg = o.task, note = resumed ? "" : o.inputNote || "", prefill = "";   // the input-files note rides on the first message
   for (;;) {
-    if (!msg) { st.phase = "idle"; screen.hide(); msg = await ask(); if (!msg) break; }
+    if (!msg) { st.phase = "idle"; screen.hide(); msg = await ask(prefill); prefill = ""; if (!msg) break; }
     // a few commands; anything else starting with "/" is refused rather than sent, so a typo never reaches the model
     if (/^\/(exit|quit|q)$/i.test(msg)) break;
     if (/^\/(help|\?)$/i.test(msg)) { out.write(dim(HELP_TEXT) + "\n"); msg = null; continue; }
+    if (/^\/undo$/i.test(msg)) { prefill = await undo(); msg = null; continue; }
     if (/^\/\S*$/.test(msg)) { out.write(yellow(`unknown command ${msg}; /help lists them`) + "\n"); msg = null; continue; }
     if (note) { msg += note; note = ""; }
     st.phase = "thinking"; st.interrupts = 0; screen.show(); keysOn();
     try { await s.send(msg); } finally { keysOff(); }
+    store.checkpoint(s.state.turns, s.checkpoint());
     msg = null;
   }
   await quit(0);

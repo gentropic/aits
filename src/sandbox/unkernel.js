@@ -62,22 +62,35 @@ export async function open({ name = "base", memoryMiB = 1024, files = {}, comman
   const snap = decodeSnapshot(readFileSync(await prepare({ name, memoryMiB })));
   const t0 = performance.now();
   const vm = await createKernel({ distro: await getDistro(), net, memoryMiB, restore: snap });
-  const fs = new MemoryFs();
-  for (const [p, c] of Object.entries(files)) fs.writeFile(p.startsWith("/") ? p : `/${p}`, c);
-  await vm.mount("/work", fs);
-  // what the guest changed under /work (paths relative to /work), for front ends that copy results out
-  const changed = new Map();   // path -> "file" | "removed"
-  fs.onChange(({ type, path, to }) => {
+  // /work is a host-side MemoryFs. replaceWork() swaps in a new one (undo, resume): the guest caches file data and
+  // directory entries, and host-side edits don't invalidate them, so a fresh mount is the only clean way back.
+  let fs, mount;
+  const changed = new Map();   // what the guest changed under /work (paths relative to /work): path -> "file" | "removed"
+  const watch = (f) => f.onChange(({ type, path, to }) => {
     if (path.startsWith("/.out")) return;
     if (type === "remove") changed.set(path, "removed");
     else if (type === "rename") { changed.set(path, "removed"); changed.set(to, "file"); }
     else if (type === "create" || type === "write" || type === "truncate") changed.set(path, "file");
   });
+  fs = new MemoryFs();
+  for (const [p, c] of Object.entries(files)) fs.writeFile(p.startsWith("/") ? p : `/${p}`, c);
+  watch(fs);
+  mount = await vm.mount("/work", fs);
   for (const [cmd, fn] of Object.entries(commands)) await vm.addCommand(cmd, fn);
   let spills = 0, mark = 0;
 
   const box = {
-    vm, fs, openMs: performance.now() - t0,
+    vm, openMs: performance.now() - t0,
+    get fs() { return fs; },
+    /** Unmount /work and mount a fresh MemoryFs filled by fill(newFs); the .out spills carry over. Not while a command runs. */
+    async replaceWork(fill) {
+      const next = new MemoryFs();
+      if (fs.stat("/.out")) for (const n of fs.list("/.out")) next.writeFile(`/.out/${n}`, fs.readFile(`/.out/${n}`));
+      fill(next);
+      await mount.unmount();
+      fs = next; changed.clear(); watch(fs);
+      mount = await vm.mount("/work", fs);
+    },
     /** Run a script. Returns {exitCode, output (clipped), full, spill, ms, timedOut}. */
     async run(code, lang = "sh", { timeoutS = 120, asRoot = false } = {}) {
       const py = lang === "py" || lang === "python";

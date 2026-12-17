@@ -5,11 +5,13 @@ who can watch, interrupt and undo. Local-first (a small model on the laptop's NP
 
 An *ait* is a small island in a river: cut off, with the flow going around it. That's the sandbox.
 
-Status (2026-12-17): **the core, the plain CLI (`aits -p`) and the TUI (`aits` on a terminal) work**; snapshots/undo are next. See [DESIGN.md](DESIGN.md).
+Status (2026-12-17): **the core, the plain CLI (`aits -p`), the TUI, saved sessions and undo work**; working on your real folder (read-only mount + diff approval) is next. See [DESIGN.md](DESIGN.md).
 
 ```sh
 npm link                                             # once: puts `aits` on PATH
 aits -m haiku                                        # the TUI: Esc stop · c coach · o full output; images inline (Sixel or half-blocks)
+aits --continue                                      # the latest session started in this folder
+aits --resume wan                                    # any session, from anywhere (picker; one match goes straight in)
 aits -p -m haiku "how many primes below 10^6?"       # progress on stderr, the answer on stdout
 aits -p -i . -o fixed --check "python3 test.py" "make the test pass"   # copy files in, keep what changed
 journalctl -b | aits -p "anything worrying here?"    # piped input lands in /work/stdin.txt
@@ -18,6 +20,15 @@ aits -p --json "..." | jq -c 'select(.type=="step.end")'               # every e
 Exit status: 0 done, 1 check still failing or out of steps, 2 error, 130 interrupted (Ctrl-C once stops after the
 current step, twice quits). The default worker is `lfm3` (FastFlowLM on the NPU, `flm serve lfm3:1.7b -c 131072`),
 coached by Haiku when an Anthropic key is set; `-m` / `AITS_MODEL` and `-c` / `AITS_COACH` change them. `aits -h` for the rest.
+
+**Sessions** are saved under `~/.local/share/aits/` (`AITS_DATA` to move it): a checkpoint after every message,
+file contents stored once and shared, so they stay small. `/undo` in the TUI takes back the last turn, files and
+conversation, and puts your message back in the prompt. `aits --list` lists them. A session belongs to the folder
+it started in; to resume from anywhere *and* move your shell there, add this to your PowerShell profile:
+
+```powershell
+function aitsr { $p = aits --pick @args; if ($p) { $id, $dir = $p -split "`t", 2; if ($dir) { Set-Location $dir }; aits --resume $id } }
+```
 
 The library underneath:
 

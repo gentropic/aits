@@ -73,7 +73,7 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
 - **Images via Sixel** (Windows Terminal 1.22+, xterm, WezTerm, foot): plots, stereonets, variograms or any image
   the model makes appear inline; half-block/braille fallback; a file path in plain mode.
 - Diffs in colour; approvals in a clear box with `y / n / e(dit)`.
-- Keys: `Esc` interrupt, `u` undo (with snapshots, step 4), `c` coach (waits for a safe point between steps), `o` print the last full output.
+- Keys: `Esc` interrupt, `c` coach (waits for a safe point between steps), `o` print the last full output.
 - Plain ANSI, 256 colours, width-aware, no framework (~300-400 lines). `aits -p "task"` = plain text for scripts and
   other agents.
 
@@ -104,3 +104,9 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   cached). The view is now append-only for every provider: the ledger is attached once and stays, masking is sticky
   and happens in one go at 70% of the soft budget. Result: each call reuses the previous prompt in full
   (566 -> 745 -> 991 -> 1168 -> 1409), ~1.3 s prefill per step instead of re-reading the whole transcript.
+- Sessions and undo (2026-12-17): a checkpoint per message from the person (transcript + harness state + a manifest
+  of /work, contents in a shared blob store). No machine snapshot: with no network nothing worth keeping lives
+  outside /work, and that also avoids 100 MB+ files and snapshots breaking across unkernel builds. Restoring edits
+  the host-side MemoryFs **through a fresh mount**: editing it in place left the guest serving stale cached data and
+  directory entries (a reverted file still read the new text, a deleted file stayed listed). Undo takes ~20 ms.
+

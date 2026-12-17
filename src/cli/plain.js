@@ -194,6 +194,12 @@ usage: aits [options] ["task"]                       on a terminal: the interact
   -y, --yes            approve host commands that ask (none yet in plain mode)
   -h, --help
 
+sessions (TUI only; saved under ~/.local/share/aits):
+      --continue       resume the latest session started in this folder
+  -r, --resume [words] pick a session to resume, from anywhere (one match: straight in)
+      --list           list saved sessions
+      --pick [words]   print "id<TAB>folder" of the picked session (for a shell function that cds there)
+
 TUI keys: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits.
 When it waits, type the next message; /exit (or an empty line) quits, /help lists the keys. Images: AITS_IMAGES=sixel|blocks|off (default: ask the terminal).
 Prose wraps at AITS_WIDTH columns (default 100), however wide the terminal.

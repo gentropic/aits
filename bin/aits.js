@@ -24,13 +24,18 @@ try {
       quiet: { type: "boolean", short: "q" },
       yes: { type: "boolean", short: "y" },
       help: { type: "boolean", short: "h" },
+      continue: { type: "boolean" },
+      resume: { type: "boolean", short: "r" },
+      list: { type: "boolean" },
+      pick: { type: "boolean" },
     },
   });
   if (values.help) { console.log(HELP); process.exit(0); }
   const maxSteps = values["max-steps"] ? Number(values["max-steps"]) : 40;
   if (!Number.isInteger(maxSteps) || maxSteps < 1) throw usage("--max-steps wants a positive whole number");
   o = {
-    plain: !!values.plain,
+    plain: !!values.plain, modelGiven: !!values.model,
+    cont: !!values.continue, resume: !!values.resume, list: !!values.list, pickOnly: !!values.pick,
     task: positionals.join(" ").trim() || null,
     model: values.model || process.env.AITS_MODEL || "lfm3",
     coach: values.coach ?? process.env.AITS_COACH,
@@ -43,12 +48,24 @@ try {
   process.exit(2);
 }
 
+// sessions: --list, --pick (for a shell function that cds into the session's folder), --continue, --resume [words]
+if (o.list || o.pickOnly || o.cont || o.resume) {
+  const { printList, pick, latestHere } = await import("../src/cli/picker.js");
+  if (o.list) { printList(); process.exit(0); }
+  const query = o.task || "";
+  const meta = o.cont ? latestHere() : await pick(query);
+  if (!meta) { console.error(o.cont ? "aits: no saved session for this folder (aits --resume lists them all)" : "aits: no session picked"); process.exit(1); }
+  if (o.pickOnly) { console.log(`${meta.id}\t${meta.anchor || ""}`); process.exit(0); }
+  o.resumeMeta = meta; o.task = null;
+}
+
 const plain = o.plain || !process.stdin.isTTY || !process.stdout.isTTY;
 try {
+  if (plain && o.resumeMeta) throw usage("resuming needs a terminal (the TUI)");
   if (plain) process.exit(await runPlain(o));
   const { runTUI } = await import("../src/cli/tui.js");
   const files = collectInputs(o.inputs, [o.out, o.log]);
-  await runTUI({ ...o, files, inputNote: inputNote(files) });
+  await runTUI({ ...o, files, inputNote: inputNote(files), resume: o.resumeMeta || null });
 } catch (e) {
   const hint = /ECONNREFUSED.*52625|127\.0\.0\.1:52625/.test(String(e.message)) || (e.code === "ECONNREFUSED" && o.model === "lfm3")
     ? "\n(lfm3 runs on FastFlowLM: start it with `flm serve lfm3:1.7b -c 131072`, or pick another model with -m)" : "";
