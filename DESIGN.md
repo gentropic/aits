@@ -145,4 +145,11 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   it gets the cap too. The thin client loads no sandbox code and skips the JSPI relaunch when the daemon is current.
   Toasts go through dust-sprites' `/toast` with its per-run `X-DS-Token`. The daemon's token is written only after the
   pipe is its own (a second aitsd losing the race must not replace it).
+- First real use (Arthur, 2026-12-17): lfm3 asked for a noise image spent 8 steps on pip/apt-get (the prompt never
+  said there's no network), then hand-wrote a broken PNG, and told him to double-click it (it didn't know images show
+  inline). Fixes: numpy + Pillow in the snapshot (community repo; snapshot name = hash of the package list), and the
+  system prompt says what's installed, that nothing can be installed, and that saved images reach the person. The
+  same request then took lfm3 one step. The TUI also lost keystrokes (a readline interface per prompt, raw mode
+  toggled around runs) and had no history: now one raw-mode handler for the session and its own line editor
+  (src/cli/input.js) with history in ~/.local/share/aits/history and bracketed paste.
 

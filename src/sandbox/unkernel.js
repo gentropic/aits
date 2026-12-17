@@ -3,14 +3,19 @@
 // /work is a host-side MemoryFs; full tool outputs are spilled to /work/.out/N.
 // Adapted from the unharness lab's sandbox.mjs (agents/lab/bench/unkernel), which hardened it over 8 rounds.
 import { createKernel, fetchDistro, directBackend, policyBackend, encodeSnapshot, decodeSnapshot, MemoryFs } from "unkernel";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { OverlayFs } from "./overlay.js";
 import { manifestOf, restoreManifest } from "../core/store.js";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 
-export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreutils", "findutils", "diffutils", "patch", "less", "file"];
+// numpy + Pillow (from Alpine's community repo): images and arrays without hand-written PNG bytes. Measured
+// 2026-12-17: snapshot 112 -> 178 MB, open 190 -> 270 ms, `import PIL` ~2.7 s, `import numpy` ~3.1 s in the guest.
+export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreutils", "findutils", "diffutils", "patch", "less", "file",
+                         "py3-numpy", "py3-pillow"];
+// the snapshot's name carries the package list, so changing it builds a new one (and prepare() drops the old ones)
+const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).digest("hex").slice(0, 8)}`;
 const MIRROR = "dl-cdn.alpinelinux.org";
 const ENV = { PYTHONPATH: "/work", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user" };
 const SAFE = "PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH; ";
@@ -33,14 +38,18 @@ let distro;
 const getDistro = async () => (distro ??= await fetchDistro("alpine"));
 
 /** Build the base snapshot once (needs the network, ~1 min); later calls return the cached path. */
-export async function prepare({ name = "base", extra = [], memoryMiB = 1024, force = false, log = () => {} } = {}) {
+export async function prepare({ name = BASE, extra = [], memoryMiB = 1024, force = false, log = () => {} } = {}) {
   const path = snapPath(name);
   if (existsSync(path) && !force) return path;
   mkdirSync(cacheDir(), { recursive: true });
+  if (name === BASE) for (const f of readdirSync(cacheDir()))   // older base snapshots (another package list)
+    if (/^base(-[0-9a-f]{8})?\.snap$/.test(f) && f !== `${BASE}.snap`) { try { rmSync(join(cacheDir(), f)); log(`removed the old snapshot ${f}`); } catch { } }
   log(`building sandbox snapshot ${path} (one-time: Alpine + ${[...PACKAGES, ...extra].length} packages)`);
   gate.open = true;
   try {
     const vm = await createKernel({ distro: await getDistro(), net, memoryMiB });
+    // the community repository (numpy, Pillow live there), from the same mirror as main
+    await vm.exec("/bin/sh", ["-c", "grep -q '/community$' /etc/apk/repositories || sed -n 's#/main$#/community#p' /etc/apk/repositories >> /etc/apk/repositories"], { user: "root" });
     const r = await vm.exec("sudo", ["apk", "add", "-q", ...PACKAGES, ...extra]);
     if (r.exitCode !== 0) throw new Error(`apk add failed: ${r.stderr}`);
     // the agent gets no sudo: unkernel's doas rule lets `user` in without a password; remove it
@@ -63,12 +72,12 @@ export function clip(text, spillPath) {
 /** Restore a sandbox from the snapshot. files: {relative path under /work: content}; commands: {name: fn} host commands.
  *  folder: a real directory to show as /work (read-only underneath, changes in memory on top; see overlay.js). */
 /** A machine restored from the snapshot, with nothing mounted yet: what the daemon keeps warm. */
-export async function boot({ name = "base", memoryMiB = 1024 } = {}) {
+export async function boot({ name = BASE, memoryMiB = 1024 } = {}) {
   const snap = decodeSnapshot(readFileSync(await prepare({ name, memoryMiB })));
   return createKernel({ distro: await getDistro(), net, memoryMiB, restore: snap });
 }
 
-export async function open({ name = "base", memoryMiB = 1024, files = {}, commands = {}, folder = null, kernel = null } = {}) {
+export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands = {}, folder = null, kernel = null } = {}) {
   const t0 = performance.now();
   const vm = kernel || await boot({ name, memoryMiB });
   // /work is a host-side MemoryFs. replaceWork() swaps in a new one (undo, resume): the guest caches file data and

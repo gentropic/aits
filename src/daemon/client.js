@@ -3,6 +3,7 @@
 import net from "node:net";
 import { spawn } from "node:child_process";
 import { join, dirname } from "node:path";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { pipePath, readToken, codeVersion, lines, send } from "./protocol.js";
 
@@ -52,7 +53,8 @@ export async function connect({ timeoutMs = 400 } = {}) {
 
 /** Start aitsd in the background (detached; it outlives this process). */
 export function spawnDaemon() {
-  const child = spawn(process.execPath, ["--experimental-wasm-jspi", AITSD], { detached: true, stdio: "ignore", windowsHide: true });
+  // cwd: home, not wherever the client was (Windows won't let anyone delete a folder a process sits in)
+  const child = spawn(process.execPath, ["--experimental-wasm-jspi", AITSD], { detached: true, stdio: "ignore", windowsHide: true, cwd: homedir() });
   child.unref();
 }
 

@@ -13,15 +13,21 @@ const stdin = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setR
 Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
 Object.assign(process.stdout, { isTTY: true, columns: +process.env.COLS || 100, rows: 40 });
 
+// every prompt is one Input.readLine() call: type the next scripted entry into it (Ctrl-U first clears a prefill).
+// Entries are raw keystrokes, so "\x1b[A" is ↑ (history) and "\x1b[200~a\nb\x1b[201~" a bracketed paste.
 const write = process.stdout.write.bind(process.stdout);
-let typed = 0, timer = null, quietUntil = 0;   // readline redraws the prompt while a typed line is processed: ignore those
-process.stdout.write = (chunk, ...rest) => {
-  const s = String(chunk);
-  // the prompt itself (not the echo of a typed line); a redraw (prefill after /undo) restarts the wait, so each prompt gets one entry
-  if (/(› |: )(\x1b\[0m)?$/.test(s) && typed < script.length) {   // the › prompt, or a question ("...? y/n: ")
-    clearTimeout(timer);
-    timer = setTimeout(() => { const next = script[typed++]; write(`[drive] typing: ${JSON.stringify(next)}\n`); quietUntil = Date.now() + 500; stdin.write("\x15" + next + "\r"); }, Math.max(300, quietUntil - Date.now() + 300));
+let typed = 0;
+const { Input } = await import("../src/cli/input.js");
+const readLine = Input.prototype.readLine;
+Input.prototype.readLine = function (opts) {
+  const p = readLine.call(this, opts);
+  if (typed < script.length) {
+    const next = script[typed++];
+    setTimeout(() => { write(`[drive] typing: ${JSON.stringify(next)}\n`); stdin.write("\x15" + next + "\r"); }, 150);
   }
+  return p;
+};
+process.stdout.write = (chunk, ...rest) => {
   return write(chunk, ...rest);
 };
 process.env.AITS_IMAGES ??= "blocks";

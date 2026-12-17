@@ -1,6 +1,6 @@
 // Where a TUI session runs: in aitsd if it's up (and running the same code), else in this process. Either way the
 // TUI gets a Runner-shaped object. In-process sessions manage their own FastFlowLM and stop it on exit.
-import { connect, RemoteRunner } from "../daemon/client.js";
+import { connect, RemoteRunner, spawnDaemon } from "../daemon/client.js";
 import { homedir } from "node:os";
 import { resolve, parse } from "node:path";
 
@@ -15,14 +15,22 @@ export function folderFor(o, here = process.cwd()) {
 }
 
 export async function openRunner(params, onEvent) {
-  const c = await connect();
+  let c = await connect();
+  if (c?.stale && !c.info.busy) {   // the daemon runs older code and nothing is running in it: swap it for a current one
+    params.log2?.("aitsd runs older code; restarting it");
+    await c.conn.request("shutdown").catch(() => {}); c.conn.end(); c = null;
+    await new Promise((r) => setTimeout(r, 500));
+    spawnDaemon();
+    for (const t0 = Date.now(); !c && Date.now() - t0 < 6000;) { await new Promise((r) => setTimeout(r, 300)); c = await connect(); }
+    if (!c) params.log2?.("aitsd isn't back yet; this session runs in-process");
+  }
   if (c && !c.stale) {
     const files = Object.fromEntries(Object.entries(params.files || {}).map(([k, v]) => [k, Buffer.from(v).toString("base64")]));
     const { log2, ...rest } = params;
     const info = await c.conn.request("open", { params: { ...rest, files } }, onEvent);
     return { runner: new RemoteRunner(c.conn, info, onEvent), info };
   }
-  if (c?.stale) { params.log2?.("aitsd runs older code; this session runs in-process (restart the daemon from the tray)"); c.conn.end(); }
+  if (c?.stale) { params.log2?.("aitsd runs older code but is busy; this session runs in-process"); c.conn.end(); }
   // in-process: load the sandbox code only now (a thin client never needs it)
   const [{ Runner }, { FlmManager }, { prepare }] = await Promise.all([import("../core/runner.js"), import("../core/flm.js"), import("../sandbox/unkernel.js")]);
   await prepare({ log: params.log2 || (() => {}) });

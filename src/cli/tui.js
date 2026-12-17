@@ -4,6 +4,7 @@
 //   while it works:  Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits
 //   when it waits:   type the next message (empty line or Ctrl-D/Ctrl-C quits)
 import readline from "node:readline";
+import { Input } from "./input.js";
 import { MODELS, keyFor } from "../models/table.js";
 import { decodePNG, fit, toSixel, toHalfBlocks } from "./image.js";
 import { tilde, ago } from "./picker.js";
@@ -101,7 +102,7 @@ async function probeTerminal() {
 const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (write changes to disk, after asking) · /undo (take back the last turn)
           /exit (or /quit, /q, an empty line) · /help
 while it works: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits
-anything else you type is the next message to the model
+anything else you type is the next message to the model; ↑/↓ history, ←/→ Home/End, Ctrl-U/K/W, pastes keep their lines
 your folder is /work, read-only underneath: nothing reaches the disk until you /apply (also offered at /exit)
 sessions are saved: aits --continue (latest in this folder), aits --resume [words] (any, from anywhere)`;
 
@@ -201,27 +202,18 @@ export async function runTUI(o) {
     try { screen.print(dim(`── ${st.lastSpill} ──`) + "\n" + (await runner.readFile(st.lastSpill)).toString("utf8") + dim("\n── end ──")); }
     catch (e) { screen.print(dim(`  cannot read ${st.lastSpill}: ${e.message}`)); }
   }
-  const keysOn = () => { readline.emitKeypressEvents(process.stdin); process.stdin.setRawMode(true); process.stdin.resume(); process.stdin.on("keypress", onKey); };
-  const keysOff = () => { process.stdin.off("keypress", onKey); process.stdin.setRawMode(false); process.stdin.pause(); };
-
-  // the next message, with line editing, when the agent waits
-  const ask = (prefill = "") => new Promise((done) => {
-    const rl = readline.createInterface({ input: process.stdin, output: out, terminal: true, historySize: 100 });
-    let answered = false;
-    rl.on("SIGINT", () => { answered = true; rl.close(); done(null); });
-    rl.on("close", () => { if (!answered) done(null); });
-    rl.question(bold("› "), (a) => { answered = true; rl.close(); done(a.trim() || null); });
-    if (prefill) rl.write(prefill);
-  });
-  const question = (q) => new Promise((done) => {
-    const rl = readline.createInterface({ input: process.stdin, output: out, terminal: true });
-    rl.on("SIGINT", () => { rl.close(); done(""); });
-    rl.question(q, (a) => { rl.close(); done(a.trim().toLowerCase()); });
-  });
+  // keyboard: one raw-mode handler for the whole session (input.js); keys go to onKey while the agent works
+  const input = new Input(out);
+  input.start();
+  const keysOn = () => input.busy(onKey);
+  const keysOff = () => input.busy(null);
+  // the next message (with history), when the agent waits; null = quit
+  const ask = async (prefill = "") => { const a = await input.readLine({ prompt: "› ", prefill }); return a === null ? null : a || null; };
+  const question = async (q) => ((await input.readLine({ prompt: q, history: false })) || "").toLowerCase();
 
   const quit = async (code = 0) => {
     clearInterval(tick); screen.hide();
-    try { keysOff(); } catch { }
+    try { input.stop(); } catch { }
     if (o.out && runner && !folder) { const kept = await runner.copyOut(o.out); if (kept.length) out.write(dim(`wrote ${kept.length} file${kept.length === 1 ? "" : "s"} to ${o.out}: ${kept.join(", ")}\n`)); }
     const id = info?.id, turns = runner ? (await runner.state()).turns : 0;
     await runner?.close().catch(() => {});
