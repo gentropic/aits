@@ -4,14 +4,10 @@
 //   while it works:  Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits
 //   when it waits:   type the next message (empty line or Ctrl-D/Ctrl-C quits)
 import readline from "node:readline";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { prepareSandbox, Session, MODELS } from "../index.js";
-import { keyFor } from "../models/table.js";
+import { MODELS, keyFor } from "../models/table.js";
 import { decodePNG, fit, toSixel, toHalfBlocks } from "./image.js";
-import { SessionStore } from "../core/store.js";
 import { tilde, ago } from "./picker.js";
-import { changesOf, describe, apply } from "../sandbox/diff.js";
+import { folderFor } from "./connect.js";
 import { homedir } from "node:os";
 import { resolve, parse } from "node:path";
 import { existsSync } from "node:fs";
@@ -110,29 +106,31 @@ your folder is /work, read-only underneath: nothing reaches the disk until you /
 sessions are saved: aits --continue (latest in this folder), aits --resume [words] (any, from anywhere)`;
 
 // ---------------------------------------------------------------- the session
+// The TUI drives a Runner: one in this process, or one inside the daemon (same methods, all awaited). o.openRunner
+// (src/cli/connect.js) decides which.
 export async function runTUI(o) {
   const term = await probeTerminal();
   const resumed = o.resume || null;   // a session meta from the picker, or null for a new session
   if (resumed && !o.modelGiven) o.model = resumed.model;
   const coach = o.coach === "none" ? null : o.coach ?? (resumed ? resumed.coach : MODELS[o.model]?.provider !== "anthropic" && keyFor("anthropic") ? "haiku" : null);
-  await prepareSandbox({ log: (m) => screen.print(dim(m)) });
 
-  const st = { phase: "starting", step: 0, prompt: 0, soft: 0, window: 0, cost: 0, t0: Date.now(), spin: 0, lastSpill: null, lastFull: null, interrupts: 0 };
-  let s, store;
+  const st = { phase: "starting", step: 0, prompt: 0, soft: 0, window: 0, cost: 0, t0: Date.now(), spin: 0, lastSpill: null, interrupts: 0, model: o.model };
+  let runner = null, info = null;
   const statusLine = () => {
     const sp = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[st.spin % 10];
     const ctx = st.soft ? `ctx ${(st.prompt / 1000).toFixed(1)}K/${Math.round(st.soft / 1000)}K` : "";
     const busy = st.phase !== "idle";
-    const left = `${busy ? cyan(sp) : dim("·")} ${s?.worker.name ?? o.model}${coach ? dim(` +${coach}`) : ""}  ${dim(st.phase)}`;
+    const left = `${busy ? cyan(sp) : dim("·")} ${st.model}${coach ? dim(` +${coach}`) : ""}  ${dim(st.phase)}`;
     const mid = dim(`  step ${st.step}  ${ctx}  $${st.cost.toFixed(4)}  ${Math.round((Date.now() - st.t0) / 1000)}s`);
     const keys = busy ? dim("   esc stop · c coach · o output") : "";
     return left + mid + keys;
   };
   const tick = setInterval(() => { st.spin++; if (st.phase !== "idle") screen.setStatus(statusLine()); }, 120);
 
+  const approvals = [];
   const onEvent = (ev) => {
     switch (ev.type) {
-      case "ready": screen.print(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s · images: ${term.images}`)); break;
+      case "ready": st.model = ev.model; screen.print(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s · images: ${term.images}`)); break;
       case "thinking": screen.print(block(wrap(ev.text, proseW() - 2), o.verbose ? 40 : 6, "  ", dim)); break;
       case "text": screen.print(md(wrap(ev.text.replace(/\s+$/, "")))); break;
       case "step.start": {
@@ -149,8 +147,7 @@ export async function runTUI(o) {
       case "step.end": {
         st.phase = "thinking"; st.lastSpill = ev.spill;
         const body = String(ev.output || "").replace(/\n?\[exit -?\d+\]\s*$/, "");
-        const head = (ev.exit === 0 ? dim : red)(`  exit ${ev.exit ?? "?"} · ${ev.ms} ms`);
-        screen.print(head);
+        screen.print((ev.exit === 0 ? dim : red)(`  exit ${ev.exit ?? "?"} · ${ev.ms} ms`));
         if (ev.tool === "run" && body.trim()) screen.print(block(body, o.verbose ? 60 : 10, "  │ ", (l) => l));
         break;
       }
@@ -161,11 +158,12 @@ export async function runTUI(o) {
         if (ev.note) screen.print(yellow(`  ${ev.note}`));
         else { st.prompt = ev.prompt || st.prompt; st.soft = ev.soft; st.window = ev.window; st.cost = ev.cost; }
         break;
-      case "approval.request": approvals.push(ev); break;
+      case "pending": screen.print(dim(`  in the sandbox, not on disk: ${ev.summary} · /diff to see · /apply to write`)); break;
+      case "approval.request": approvals.push(ev); screen.print(yellow(`? ${ev.describe}  `) + bold("y/n")); break;
       case "interrupted": screen.print(yellow("  stopped")); break;
-      case "error": screen.print(red(`error: ${ev.message}`) + (/ECONNREFUSED/.test(ev.message) && o.model === "lfm3" ? dim("\n  (lfm3 needs FastFlowLM: flm serve lfm3:1.7b -c 131072, or pick another model with -m)") : "")); break;
+      case "error": screen.print(red(`error: ${ev.message}`)); break;
       case "done": {
-        const tag = { done: green("done"), text: green("answered"), check_failed: red("check still failing"), max_steps: yellow("out of steps"), error: red("error") }[ev.reason] || ev.reason;
+        const tag = { done: green("done"), text: green("answered"), check_failed: red("check still failing"), max_steps: yellow("out of steps"), error: red("error"), cap: yellow("paused at the daily cap") }[ev.reason] || ev.reason;
         if (ev.reason === "done" && ev.summary) screen.print(md(wrap(ev.summary)));
         screen.print(dim("— ") + tag + dim(` · ${ev.steps} steps · ${(ev.elapsedMs / 1000).toFixed(1)} s · $${ev.cost.toFixed(4)}`));
         break;
@@ -178,7 +176,7 @@ export async function runTUI(o) {
     const rel = path.replace(/^\/work\//, "");
     if (term.images === "off" || !/\.png$/i.test(rel)) { screen.print(cyan(`  image: /work/${rel}`)); return; }
     try {
-      const img = decodePNG(Buffer.from(s.box.fs.readFile(`/${rel}`)));
+      const img = decodePNG(await runner.readFile(`/${rel}`));
       const maxCols = Math.min(cols() - 4, 120), maxRows = Math.max(8, Math.floor((out.rows || 40) * 0.6));
       screen.print(cyan(`  image: /work/${rel}`) + dim(` (${img.w}×${img.h})`));
       if (term.images === "sixel") screen.print("  " + toSixel(fit(img, maxCols * term.cellW, maxRows * term.cellH)));
@@ -187,21 +185,20 @@ export async function runTUI(o) {
   }
 
   // keys while the agent works: raw mode, no line editing
-  const approvals = [];
   const onKey = (str, key = {}) => {
-    if (key.ctrl && key.name === "c") { if (++st.interrupts > 1) quit(130); screen.print(yellow("  stopping after this step (Ctrl-C again quits)")); s.interrupt(); return; }
+    if (key.ctrl && key.name === "c") { if (++st.interrupts > 1) quit(130); screen.print(yellow("  stopping after this step (Ctrl-C again quits)")); runner.interrupt(); return; }
     if (approvals.length) {
       const a = approvals[0];
-      if (str === "y" || str === "n") { approvals.shift(); s.approve(a.id, str === "y"); screen.print(dim(`  ${str === "y" ? "approved" : "refused"}`)); }
+      if (str === "y" || str === "n") { approvals.shift(); runner.approve(a.id, str === "y"); screen.print(dim(`  ${str === "y" ? "approved" : "refused"}`)); }
       return;
     }
-    if (key.name === "escape") { screen.print(yellow("  stopping after this step")); s.interrupt(); }
-    else if (str === "c") s.coach();
+    if (key.name === "escape") { screen.print(yellow("  stopping after this step")); runner.interrupt(); }
+    else if (str === "c") runner.coach();
     else if (str === "o") showFullOutput();
   };
-  function showFullOutput() {
+  async function showFullOutput() {
     if (!st.lastSpill) { screen.print(dim("  no output yet")); return; }
-    try { screen.print(dim(`── ${st.lastSpill} ──`) + "\n" + s.box.fs.readText(st.lastSpill.replace(/^\/work/, "")) + dim("\n── end ──")); }
+    try { screen.print(dim(`── ${st.lastSpill} ──`) + "\n" + (await runner.readFile(st.lastSpill)).toString("utf8") + dim("\n── end ──")); }
     catch (e) { screen.print(dim(`  cannot read ${st.lastSpill}: ${e.message}`)); }
   }
   const keysOn = () => { readline.emitKeypressEvents(process.stdin); process.stdin.setRawMode(true); process.stdin.resume(); process.stdin.on("keypress", onKey); };
@@ -216,108 +213,90 @@ export async function runTUI(o) {
     rl.question(bold("› "), (a) => { answered = true; rl.close(); done(a.trim() || null); });
     if (prefill) rl.write(prefill);
   });
+  const question = (q) => new Promise((done) => {
+    const rl = readline.createInterface({ input: process.stdin, output: out, terminal: true });
+    rl.on("SIGINT", () => { rl.close(); done(""); });
+    rl.question(q, (a) => { rl.close(); done(a.trim().toLowerCase()); });
+  });
 
   const quit = async (code = 0) => {
     clearInterval(tick); screen.hide();
     try { keysOff(); } catch { }
-    if (o.out && s) copyOut();
-    await s?.close().catch(() => {});
-    if (store?.meta.turns) out.write(dim(`session saved · aits --resume ${store.meta.id}  (or aits --continue in ${tilde(store.meta.anchor)})\n`));
+    if (o.out && runner && !folder) { const kept = await runner.copyOut(o.out); if (kept.length) out.write(dim(`wrote ${kept.length} file${kept.length === 1 ? "" : "s"} to ${o.out}: ${kept.join(", ")}\n`)); }
+    const id = info?.id, turns = runner ? (await runner.state()).turns : 0;
+    await runner?.close().catch(() => {});
+    if (turns) out.write(dim(`session saved · aits --resume ${id}  (or aits --continue in ${tilde(info.anchor)})\n`));
     process.exit(code);
   };
-  function copyOut() {
-    const kept = s.box.changes().filter((c) => c.state === "file");
-    for (const c of kept) { const dest = join(o.out, c.path); mkdirSync(dirname(dest), { recursive: true }); writeFileSync(dest, s.box.fs.readFile(`/${c.path}`)); }
-    if (kept.length) out.write(dim(`wrote ${kept.length} file${kept.length === 1 ? "" : "s"} to ${o.out}: ${kept.map((c) => c.path).join(", ")}\n`));
-  }
 
-  // the session on disk: new, anchored to this folder, or the one being resumed (locked to this process either way)
   // the folder shown as /work: this one (read-only underneath, changes in memory until /apply), except with -i files,
   // --no-mount, or in the home folder or a drive root (too big to be a project; a scratch /work then)
-  const here = process.cwd(), isHome = resolve(here) === resolve(homedir()), isRoot = parse(resolve(here)).root === resolve(here);
-  let folder = resumed ? resumed.folder || null : (o.noMount || Object.keys(o.files || {}).length || isHome || isRoot ? null : here);
-  if (!resumed && !folder && !o.noMount && !Object.keys(o.files || {}).length) screen.print(dim(`  /work is a scratch folder (${isHome ? "home" : "a drive root"} isn't mounted; cd into a project first)`));
+  const here = process.cwd(), ff = folderFor(o, here);
+  const folder = resumed ? resumed.folder || null : ff.folder;
+  if (!resumed && ff.why) screen.print(dim(`  /work is a scratch folder (${ff.why} isn't mounted; cd into a project first)`));
   if (folder && !existsSync(folder)) { screen.print(red(`the session's folder ${folder} is gone`)); process.exit(1); }
-  if (resumed) store = SessionStore.open(resumed.id);
-  else store = SessionStore.create({ anchor: here, folder, model: o.model, coach, check: o.check });
-  store.lock();
-  const cp = resumed ? store.load() : null;
-  s = await Session.create({ model: o.model, coach, files: o.files, folder, check: o.check ?? resumed?.check ?? undefined, maxSteps: o.maxSteps,
-                             logFile: o.log, interactive: true, on: onEvent, restore: cp || undefined,
-                             systemExtra: folder ? "/work is the person's own project folder. Your changes stay in the sandbox until they review and apply them, so edit freely, but keep changes focused on the task." : "" });
+
+  try {
+    ({ runner, info } = await o.openRunner({ resume: resumed, model: o.model, coach, check: o.check, folder, anchor: here, files: o.files,
+                                             maxSteps: o.maxSteps, log: o.log, interactive: true, log2: (m) => screen.print(dim(m)) }, onEvent));
+  } catch (e) { screen.hide(); out.write(red(`aits: ${e.message}\n`)); clearInterval(tick); process.exit(2); }
+  if (info.where === "daemon") screen.print(dim(`  running in aitsd${info.attached ? " (attached to a live session)" : ""}`));
   if (folder) screen.print(dim(`  /work = ${tilde(folder)} (read-only underneath; /diff to see changes, /apply to write them)`));
-  if (!resumed) store.checkpoint(0, s.checkpoint());
-  else recap(cp);
-
-  function recap(cp) {
-    const m = store.meta;
-    screen.print(bold(`resumed: ${m.title}`) + dim(` · anchored to ${tilde(m.anchor)} · ${m.turns} turn${m.turns === 1 ? "" : "s"} · last ${ago(m.updated)}`));
-    const t = cp.transcript;
-    const lastUser = [...t].reverse().find((x) => x.role === "user" && !/^\[(aits|coach)\]/.test(x.content));
-    const lastSaid = [...t].reverse().find((x) => x.role === "assistant" && x.content?.trim());
-    if (lastUser) screen.print(dim("you: ") + wrap(lastUser.content.replace(/\n\n\((Input files|The piped input).*$/s, ""), proseW() - 5).split("\n").slice(0, 4).join("\n"));
-    if (lastSaid) screen.print(dim("it:  ") + md(wrap(lastSaid.content, proseW() - 5)).split("\n").slice(0, 6).join("\n"));
+  if (info.attached && (await runner.state()).busy) {   // attached to a run going on in the daemon: watch it to the end
+    screen.print(dim("  attached to a running session; Esc stops it after the current step"));
+    st.phase = "running"; screen.show(); keysOn();
+    try { await runner.waitIdle(); } finally { keysOff(); }
+  }
+  if (resumed) {
+    const r = await runner.recap();
+    screen.print(bold(`resumed: ${r.title}`) + dim(` · anchored to ${tilde(r.anchor)} · ${r.turns} turn${r.turns === 1 ? "" : "s"} · last ${ago(r.updated)}`));
+    if (r.lastUser) screen.print(dim("you: ") + wrap(r.lastUser, proseW() - 5).split("\n").slice(0, 4).join("\n"));
+    if (r.lastSaid) screen.print(dim("it:  ") + md(wrap(r.lastSaid, proseW() - 5)).split("\n").slice(0, 6).join("\n"));
+    const pend = folder ? await runner.pendingSummary() : "";
+    if (pend) screen.print(dim(`  in the sandbox, not on disk: ${pend} · /diff to see · /apply to write`));
   }
 
-  const pending = () => (folder ? changesOf(s.box.fs) : []);
-  function summary(list) {
-    const counts = {};
-    for (const c of list) counts[c.kind] = (counts[c.kind] || 0) + 1;
-    return Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ");
-  }
+  const summary = (list) => { const c = {}; for (const x of list) c[x.kind] = (c[x.kind] || 0) + 1; return Object.entries(c).map(([k, n]) => `${n} ${k}`).join(", "); };
   function showDiff(list, full = false) {
     if (!list.length) { screen.print(dim("  no changes: the sandbox matches your folder")); return; }
     for (const c of list) {
-      const d = describe(c);
       const mark = { added: green("+"), modified: yellow("~"), deleted: red("-"), dir: green("+"), rmdir: red("-"), symlink: yellow("~") }[c.kind] || "?";
-      screen.print(`${mark} ${bold(c.path.slice(1))}` + dim(` ${c.kind}${d.added || d.removed ? ` +${d.added} -${d.removed}` : ""}`) + (c.conflict ? red(`  conflict: ${c.conflict}`) : ""));
+      screen.print(`${mark} ${bold(c.path.slice(1))}` + dim(` ${c.kind}${c.added || c.removed ? ` +${c.added} -${c.removed}` : ""}`) + (c.conflict ? red(`  conflict: ${c.conflict}`) : ""));
       if (c.kind === "added" || c.kind === "modified" || c.kind === "deleted") {
-        const body = d.text.split("\n").slice(2);   // the ---/+++ header repeats the path
+        const body = c.text.split("\n").slice(c.text.startsWith("---") ? 2 : 0);   // the ---/+++ header repeats the path
         const shown = full ? body : body.slice(0, 40);
         screen.print(shown.map((l) => "  " + (l[0] === "+" ? green(l) : l[0] === "-" ? red(l) : l.startsWith("@@") ? cyan(l) : dim(l))).join("\n")
           + (body.length > shown.length ? "\n  " + dim(`[+${body.length - shown.length} lines; /diff all shows everything]`) : ""));
       }
     }
   }
-  const question = (q) => new Promise((done) => {
-    const rl = readline.createInterface({ input: process.stdin, output: out, terminal: true });
-    rl.on("SIGINT", () => { rl.close(); done(""); });
-    rl.question(q, (a) => { rl.close(); done(a.trim().toLowerCase()); });
-  });
   async function applyFlow(list) {
     const ok = list.filter((c) => !c.conflict), bad = list.filter((c) => c.conflict);
     if (!ok.length) { screen.print(bad.length ? red(`  nothing to apply: ${bad.length} conflict(s)`) : dim("  nothing to apply")); return; }
     const a = await question(`apply ${ok.length} change${ok.length === 1 ? "" : "s"} (${summary(ok)}) to ${tilde(folder)}? ${bold("y")}es all · ${bold("s")}elect · ${bold("n")}o: `);
     let chosen = [];
-    if (a === "y" || a === "yes") chosen = ok;
+    if (a === "y" || a === "yes") chosen = ok.map((c) => c.path);
     else if (a === "s") {
       for (const c of ok) {
         const r = await question(`  ${c.kind} ${c.path.slice(1)}? y/n/q: `);
         if (r === "q") break;
-        if (r === "y") chosen.push(c);
+        if (r === "y") chosen.push(c.path);
       }
     }
     if (!chosen.length) { screen.print(dim("  nothing written")); return; }
-    const res = apply(s.box.fs, chosen);
+    const res = await runner.apply(chosen);
     screen.print(green(`  wrote ${res.applied.length} change${res.applied.length === 1 ? "" : "s"} to ${tilde(folder)}`)
       + (res.skipped.length ? "\n" + res.skipped.map((x) => red(`  skipped ${x.path.slice(1)}: ${x.why}`)).join("\n") : ""));
     if (bad.length) screen.print(red(`  not applied (conflicts): ${bad.map((c) => c.path.slice(1)).join(", ")}`));
-    store.meta.appliedTurn = s.state.turns; store.saveMeta();
-    store.checkpoint(s.state.turns, s.checkpoint());   // the new bases (conflict checks) belong in the checkpoint
   }
 
   async function undo() {
-    const n = s.state.turns;
-    if (!n) { screen.print(dim("  nothing to undo")); return ""; }
-    const prev = store.load(n - 1);
-    if (!prev) { screen.print(red(`  can't undo: turn ${n - 1} isn't saved`)); return ""; }
-    const said = s.transcript[prev.transcript.length]?.content || "";
-    await s.restoreTo(prev);
-    store.truncate(n - 1);
-    st.step = s.state.step; st.cost = s.state.cost + s.state.coachCost;
-    screen.print(yellow(`  undid turn ${n}`) + dim(" (files and conversation); your message is back in the prompt"));
-    if (store.meta.appliedTurn >= n) screen.print(yellow("  note: changes you already applied stay on disk; undo only rolls back the sandbox"));
-    return String(said).replace(/\n\n\((Input files|The piped input).*$/s, "");
+    const r = await runner.undo();
+    if (r.error) { screen.print(dim(`  ${r.error}`)); return ""; }
+    const s2 = await runner.state(); st.step = s2.step; st.cost = s2.cost;
+    screen.print(yellow(`  undid turn ${r.turn}`) + dim(" (files and conversation); your message is back in the prompt"));
+    if (r.appliedStays) screen.print(yellow("  note: changes you already applied stay on disk; undo only rolls back the sandbox"));
+    return r.said;
   }
 
   let msg = o.task, note = resumed ? "" : o.inputNote || "", prefill = "";   // the input-files note rides on the first message
@@ -327,18 +306,16 @@ export async function runTUI(o) {
     if (/^\/(exit|quit|q)$/i.test(msg)) break;
     if (/^\/(help|\?)$/i.test(msg)) { out.write(dim(HELP_TEXT) + "\n"); msg = null; continue; }
     if (/^\/undo$/i.test(msg)) { prefill = await undo(); msg = null; continue; }
-    if (/^\/diff( all)?$/i.test(msg)) { folder ? showDiff(pending(), /all$/i.test(msg)) : screen.print(dim("  no folder mounted: /work is scratch")); msg = null; continue; }
-    if (/^\/apply$/i.test(msg)) { if (folder) { const l = pending(); showDiff(l); await applyFlow(l); } else screen.print(dim("  no folder mounted")); msg = null; continue; }
+    if (/^\/diff( all)?$/i.test(msg)) { folder ? showDiff(await runner.diff(), /all$/i.test(msg)) : screen.print(dim("  no folder mounted: /work is scratch")); msg = null; continue; }
+    if (/^\/apply$/i.test(msg)) { if (folder) { const l = await runner.diff(); showDiff(l); await applyFlow(l); } else screen.print(dim("  no folder mounted")); msg = null; continue; }
     if (/^\/\S*$/.test(msg)) { out.write(yellow(`unknown command ${msg}; /help lists them`) + "\n"); msg = null; continue; }
     if (note) { msg += note; note = ""; }
     st.phase = "thinking"; st.interrupts = 0; screen.show(); keysOn();
-    try { await s.send(msg); } finally { keysOff(); }
-    store.checkpoint(s.state.turns, s.checkpoint());
-    if (folder) { const l = pending(); if (l.length) screen.print(dim(`  in the sandbox, not on disk: ${summary(l)} · /diff to see · /apply to write`)); }
+    try { await runner.send(msg); } finally { keysOff(); }
     msg = null;
   }
   if (folder) {   // leaving with changes that never reached the disk: offer them once; declined ones stay in the session
-    const l = pending();
+    const l = await runner.diff();
     if (l.length) { screen.print(yellow(`${l.length} change${l.length === 1 ? "" : "s"} not applied yet (${summary(l)})`)); await applyFlow(l); }
   }
   await quit(0);

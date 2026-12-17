@@ -2,8 +2,7 @@
 // so `aits -p "task" > answer.txt` and `x=$(aits -p ...)` work. --json prints every event as JSONL on stdout.
 import { readFileSync, writeFileSync, mkdirSync, statSync, readdirSync, fstatSync } from "node:fs";
 import { basename, join, relative, dirname, resolve } from "node:path";
-import { prepareSandbox, Session, MODELS } from "../index.js";
-import { keyFor } from "../models/table.js";
+import { MODELS, keyFor } from "../models/table.js";
 
 const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"]);
 const MAX_INPUT = 64 << 20;   // /work lives in RAM; refuse to copy in more than this
@@ -85,9 +84,14 @@ export async function runPlain(o) {
   // default coach: Haiku, for workers that aren't already Claude models
   const claudeWorker = MODELS[o.model]?.provider === "anthropic";
   const coach = o.coach === "none" ? null : o.coach ?? (!claudeWorker && keyFor("anthropic") ? "haiku" : null);
-  await prepareSandbox({ log: o.quiet ? () => {} : (m) => err(dim(m)) });
+  // a Runner that saves nothing: plain runs still get the paid cap (a capped run stops), the ledger, and FastFlowLM
+  const [{ Runner }, { FlmManager }, { prepare }] = await Promise.all([import("../core/runner.js"), import("../core/flm.js"), import("../sandbox/unkernel.js")]);
+  const say = o.quiet ? () => {} : (m) => err(dim(m));
+  await prepare({ log: say });
   const render = o.json ? (ev) => process.stdout.write(JSON.stringify(ev) + "\n") : o.quiet ? () => {} : renderer(o);
-  const s = await Session.create({ model: o.model, coach, files, check: o.check, maxSteps: o.maxSteps, logFile: o.log, on: render });
+  const flm = new FlmManager({ log: say });
+  const s = await Runner.create({ model: o.model, coach, files, check: o.check, maxSteps: o.maxSteps, log: o.log, ephemeral: true, interactive: false },
+                                { flm, on: render });
   s.on((ev) => { if (ev.type === "approval.request") { if (!o.json && !o.quiet) err(yellow(`  refused (no prompt in plain mode): ${ev.describe}`)); s.approve(ev.id, !!o.yes); } });
 
   // Ctrl-C once: stop after the current step. Twice: leave now.
@@ -100,11 +104,11 @@ export async function runPlain(o) {
 
   let result;
   try { result = await s.send(task); }
-  finally { await copyOut(s, o, files).catch((e) => err(red(`  could not copy results out: ${e.message}`))); await s.close(); }
+  finally { await copyOut(s.session, o, files).catch((e) => err(red(`  could not copy results out: ${e.message}`))); await s.close(); flm.stop(); }
 
   if (!result) return 130;   // interrupted
   if (!o.json && result.reason !== "error") process.stdout.write(result.summary.replace(/\s+$/, "") + "\n");
-  return { done: 0, text: 0, check_failed: 1, max_steps: 1 }[result.reason] ?? 2;
+  return { done: 0, text: 0, check_failed: 1, max_steps: 1, cap: 1 }[result.reason] ?? 2;
 }
 
 /** Copy what the agent changed under /work into --out, or say what --out would have kept. */
@@ -156,7 +160,7 @@ function renderer(o) {
       case "error": err(red(`error: ${ev.message}`) + (/ECONNREFUSED/.test(ev.message) && o.model === "lfm3"
         ? dim("\n  (lfm3 runs on FastFlowLM: start it with `flm serve lfm3:1.7b -c 131072`, or pick another model with -m)") : "")); break;
       case "done": {
-        const tag = { done: green("done"), text: green("answered"), check_failed: red("check still failing"), max_steps: yellow("out of steps"), error: red("error") }[ev.reason] || ev.reason;
+        const tag = { done: green("done"), text: green("answered"), check_failed: red("check still failing"), max_steps: yellow("out of steps"), error: red("error"), cap: yellow("stopped at the daily paid cap") }[ev.reason] || ev.reason;
         const ctx = last ? ` · context ${Math.round(last.prompt / 1000)}K/${Math.round(last.window / 1000)}K` : "";
         err(dim("— ") + tag + dim(` · ${ev.steps} steps · ${(ev.elapsedMs / 1000).toFixed(1)} s · $${ev.cost.toFixed(4)}${ev.coachCost ? ` (coach $${ev.coachCost.toFixed(4)})` : ""}${ctx}`));
         break;
@@ -194,6 +198,13 @@ usage: aits [options] ["task"]                       on a terminal: the interact
   -q, --quiet          print only the final answer
   -y, --yes            approve host commands that ask (none yet in plain mode)
   -h, --help
+
+the daemon (aitsd; dust-sprites starts it at login, --bg starts it if needed):
+      --bg             run the task in the background; a toast says when it's done; --resume to watch or apply
+      --status         what aitsd is doing: warm sandbox, FastFlowLM, sessions, today's paid spend
+      --warm MODE      keep a sandbox (and FastFlowLM) warm: always | plugged (default) | never
+      --cap USD        daily cap on paid models (default 1; 0 = none); interactive sessions ask once when it's passed
+  aits mcp             an MCP server on stdio, for Claude seats (tools: aits_run, aits_status, aits_sessions)
 
 sessions (TUI only; saved under ~/.local/share/aits):
       --continue       resume the latest session started in this folder

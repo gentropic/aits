@@ -1,0 +1,166 @@
+// A Runner is one live session and everything around it: the store (checkpoint after every message, undo), the
+// folder (diff, apply), the paid-model cap and ledger, and FastFlowLM for local models. Front ends talk only to a
+// Runner, so the same TUI drives one in its own process or one inside the daemon (RemoteRunner, same methods).
+//
+// Events (on): the Session's, plus {type:"pending", summary} after a turn when the folder has unapplied changes, and
+// approval.request {kind:"cap"} when the day's paid spend passes the cap in an interactive session.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { Session } from "./session.js";
+import { SessionStore } from "./store.js";
+import { changesOf, describe, apply } from "../sandbox/diff.js";
+import { readConfig, spentToday, addSpend, isPaid, CapError, money } from "./ledger.js";
+
+const FOLDER_NOTE = "/work is the person's own project folder. Your changes stay in the sandbox until they review and apply them, so edit freely, but keep changes focused on the task.";
+const stripNote = (t) => String(t || "").replace(/\n\n\((Input files|The piped input).*$/s, "");
+
+export class Runner {
+  /** o: {model, coach, check, folder, anchor, files, maxSteps, interactive, log, bg}; env: {kernel, flm} */
+  static async create(o, env = {}) {   // o.ephemeral: nothing saved (plain mode)
+    const store = o.ephemeral ? null : SessionStore.create({ anchor: o.anchor, folder: o.folder, model: o.model, coach: o.coach, check: o.check });
+    const r = new Runner(store, o, env);
+    await r.#open(null);
+    store?.checkpoint(0, r.session.checkpoint());
+    return r;
+  }
+
+  /** Resume a saved session (meta from the store). o may override model/coach/check. */
+  static async resume(meta, o = {}, env = {}) {
+    const store = SessionStore.open(meta.id);
+    const r = new Runner(store, { ...o, model: o.model || meta.model, coach: o.coach === undefined ? meta.coach : o.coach,
+                                  check: o.check ?? meta.check ?? undefined, folder: meta.folder, anchor: meta.anchor }, env);
+    await r.#open(store.load());
+    return r;
+  }
+
+  constructor(store, o, env) {
+    this.store = store; this.o = o; this.env = env;
+    this.listeners = env.on ? [env.on] : []; this.approvals = new Map(); this.capAsked = false;   // env.on: from the start, so it sees "ready"
+    this.coachSpent = 0; this.workerSpent = 0;
+    this.release = store ? store.lock() : null;
+  }
+
+  get id() { return this.store?.meta.id || "ephemeral"; }
+  get meta() { return this.store?.meta || {}; }
+  get folder() { return this.o.folder || null; }
+  get busy() { return !!this.session?.state.busy; }
+
+  async #open(cp) {
+    this.session = await Session.create({
+      model: this.o.model, coach: this.o.coach || null, files: cp ? {} : this.o.files || {}, folder: this.folder,
+      check: this.o.check, maxSteps: this.o.maxSteps || 40, logFile: this.o.log, interactive: this.o.interactive !== false,
+      kernel: this.env.kernel || null, restore: cp || undefined, systemExtra: this.folder ? FOLDER_NOTE : "",
+      gate: (model, role) => this.#gate(model, role), on: (ev) => this.#onEvent(ev),
+    });
+    this.workerSpent = this.session.state.cost; this.coachSpent = this.session.state.coachCost;
+  }
+
+  on(fn) { this.listeners.push(fn); return () => { this.listeners = this.listeners.filter((l) => l !== fn); }; }
+  #emit(ev) { for (const l of this.listeners) { try { l(ev); } catch { } } }
+
+  #onEvent(ev) {
+    // the ledger: what each paid call cost, per model (status carries the running total, coach events their own cost)
+    if (ev.type === "coach" && ev.cost) { addSpend(this.session.coachModel.name, ev.cost); this.coachSpent += ev.cost; }
+    if (ev.type === "status" && ev.cost !== undefined && !ev.note) {
+      const worker = ev.cost - this.coachSpent;
+      if (worker > this.workerSpent + 1e-9) { if (isPaid(this.session.worker.spec)) addSpend(this.session.worker.name, worker - this.workerSpent); this.workerSpent = worker; }
+    }
+    this.#emit(ev);
+  }
+
+  /** Before every model call: start FastFlowLM for local models; enforce the paid cap. */
+  async #gate(model, role) {
+    if (model.spec.provider === "local") {
+      if (this.env.flm) await this.env.flm.ensure({ onStart: () => this.#emit({ type: "status", note: "starting FastFlowLM (first local call; a few seconds)" }) });
+      return;
+    }
+    if (!isPaid(model.spec)) return;
+    const cap = +readConfig().dailyCapUSD, spent = spentToday();
+    if (!(cap > 0) || spent < cap) return;
+    if (this.o.interactive === false || this.o.bg) throw new CapError(spent, cap);   // nobody to ask: stop and wait
+    if (this.capAsked) return;
+    this.capAsked = true;
+    const id = `cap-${Date.now()}`;
+    const yes = await new Promise((resolve) => {
+      this.approvals.set(id, resolve);
+      this.#emit({ type: "approval.request", id, kind: "cap", describe: `today's paid spend passed the $${money(cap)} cap ($${money(spent)} so far); keep going with ${model.name} for this session?` });
+    });
+    if (!yes) throw new CapError(spent, cap);
+  }
+
+  approve(id, yes) {
+    const p = this.approvals.get(id);
+    if (p) { this.approvals.delete(id); p(!!yes); } else this.session.approve(id, yes);
+  }
+
+  /** A message from the person; checkpoints when the run stops. Resolves with the Session's result (null = idle). */
+  async send(text) {
+    const res = await this.session.send(text);
+    this.store?.checkpoint(this.session.state.turns, this.session.checkpoint());
+    const summary = this.pendingSummary();
+    if (summary) this.#emit({ type: "pending", summary });
+    return res;
+  }
+  interrupt() { this.session.interrupt(); }
+  async waitIdle() { while (this.busy) await new Promise((r) => setTimeout(r, 200)); }
+  coach() { return this.session.coach(); }
+
+  state() {
+    const st = this.session.state;
+    return { id: this.id, turns: st.turns, step: st.step, cost: st.cost + st.coachCost, busy: st.busy, model: this.session.worker.name,
+             coach: this.session.coachModel?.name || null, folder: this.folder, title: this.meta.title, anchor: this.meta.anchor };
+  }
+
+  recap() {
+    const cp = this.store.load(), t = cp?.transcript || [];
+    const lastUser = [...t].reverse().find((x) => x.role === "user" && !/^\[(aits|coach)\]/.test(x.content));
+    const lastSaid = [...t].reverse().find((x) => x.role === "assistant" && x.content?.trim());
+    return { title: this.meta.title, anchor: this.meta.anchor, turns: this.meta.turns, updated: this.meta.updated,
+             lastUser: stripNote(lastUser?.content), lastSaid: lastSaid?.content || "" };
+  }
+
+  /** Take back the last turn: files and conversation. Returns {said} (the message, for the prompt) or {error}. */
+  async undo() {
+    const n = this.session.state.turns;
+    if (!n) return { error: "nothing to undo" };
+    const prev = this.store.load(n - 1);
+    if (!prev) return { error: `turn ${n - 1} isn't saved` };
+    const said = this.session.transcript[prev.transcript.length]?.content || "";
+    await this.session.restoreTo(prev);
+    this.store.truncate(n - 1);
+    return { turn: n, said: stripNote(said), appliedStays: (this.meta.appliedTurn ?? -1) >= n };
+  }
+
+  // ------------------------------------------------------------ the folder
+  #changes() { return this.folder ? changesOf(this.session.box.fs) : []; }
+  /** Unapplied changes as text: [{path, kind, conflict, text, added, removed}]. */
+  diff() { return this.#changes().map((c) => ({ path: c.path, kind: c.kind, conflict: c.conflict, ...describe(c) })); }
+  pendingSummary() {
+    const counts = {};
+    for (const c of this.#changes()) counts[c.kind] = (counts[c.kind] || 0) + 1;
+    return Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ");
+  }
+  /** Write the given paths (all unapplied, non-conflicting ones if paths is null) to the folder. */
+  apply(paths = null) {
+    const want = paths ? new Set(paths) : null;
+    const chosen = this.#changes().filter((c) => !c.conflict && (!want || want.has(c.path)));
+    const res = apply(this.session.box.fs, chosen);
+    if (res.applied.length) {
+      this.meta.appliedTurn = this.session.state.turns; this.store.saveMeta();
+      this.store.checkpoint(this.session.state.turns, this.session.checkpoint());   // the new conflict-check bases
+    }
+    return res;
+  }
+
+  // ------------------------------------------------------------ reading files (images, full outputs)
+  readFile(path) { return Buffer.from(this.session.box.fs.readFile(path.replace(/^\/work/, "") || "/")); }
+
+  /** Scratch sessions: copy what the agent created or changed into dir (the -o option). */
+  copyOut(dir) {
+    const kept = this.session.box.changes().filter((c) => c.state === "file");
+    for (const c of kept) { const dest = join(dir, c.path); mkdirSync(dirname(dest), { recursive: true }); writeFileSync(dest, this.session.box.fs.readFile(`/${c.path}`)); }
+    return kept.map((c) => c.path);
+  }
+
+  async close() { await this.session?.close().catch(() => {}); this.release?.(); }
+}

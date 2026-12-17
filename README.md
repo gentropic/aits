@@ -5,7 +5,9 @@ who can watch, interrupt and undo. Local-first (a small model on the laptop's NP
 
 An *ait* is a small island in a river: cut off, with the flow going around it. That's the sandbox.
 
-Status (2026-12-17): **the core, the plain CLI (`aits -p`), the TUI, saved sessions, undo, and working on your real folder (read-only + diff approval) work**; the daemon is next. See [DESIGN.md](DESIGN.md).
+Status (2026-12-17): **the core, the plain CLI (`aits -p`), the TUI, saved sessions, undo, your real folder
+(read-only + diff approval), the daemon (`aitsd`: background runs, FastFlowLM managed, the paid cap) and an MCP server
+work**; the ladder (regression tests) is next. See [DESIGN.md](DESIGN.md).
 
 ```sh
 npm link                                             # once: puts `aits` on PATH
@@ -35,6 +37,26 @@ it started in; to resume from anywhere *and* move your shell there, add this to 
 ```powershell
 function aitsr { $p = aits --pick @args; if ($p) { $id, $dir = $p -split "`t", 2; if ($dir) { Set-Location $dir }; aits --resume $id } }
 ```
+
+**The daemon (`aitsd`).** dust-sprites (the tray agent) starts it at login and restarts it if it stops; `aits --bg`
+starts it if needed. It keeps a sandbox warm, starts FastFlowLM when a local model is wanted (and keeps it warm), runs
+sessions that don't need a terminal, and keeps the ledger. Without it everything still runs in-process.
+
+```sh
+aits --bg "dig through ./logs and summarise the errors"   # returns at once; a Windows toast says when it's done
+aits --resume <id>                                   # watch a running one, or review and /apply a finished one
+aits --status                                        # warm sandbox, FastFlowLM, live sessions, today's paid spend
+aits --warm plugged                                  # keep warm: always | plugged (default) | never (also in the tray)
+aits --cap 1                                         # daily cap on paid models in USD (0 = none)
+```
+The cap counts every paid call (Haiku, Sonnet, paid OpenRouter models) across all sessions. An interactive session
+asks once when the day's spend passes it; background, plain and MCP runs stop there. Local and free models are never
+counted. Settings: `~/.config/aits/config.json`; ledger: `~/.local/share/aits/spend/`.
+
+**MCP.** `aits mcp` is an MCP server on stdio with `aits_run`, `aits_status` and `aits_sessions`, so a Claude seat can
+hand a contained task to the sandbox (default lfm3 coached by Haiku). Results come back with the session id and, for a
+folder, the diff; applying is never done over MCP: `aits --resume <id>`, then `/apply`. Register it with
+`claude mcp add --scope user aits -- node C:/Users/endar/Documents/GitHub/aits/bin/aits.js mcp`.
 
 The library underneath:
 

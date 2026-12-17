@@ -37,7 +37,7 @@ export class Session {
     const s = new Session(opts);
     s.worker = resolveModel(opts.model || "lfm3");
     s.coachModel = opts.coach ? resolveModel(opts.coach) : null;
-    s.box = await openSandbox({ files: opts.restore ? {} : opts.files || {}, folder: opts.folder || null, commands: s.#wrapCommands(opts.commands || {}) });
+    s.box = await openSandbox({ files: opts.restore ? {} : opts.files || {}, folder: opts.folder || null, kernel: opts.kernel || null, commands: s.#wrapCommands(opts.commands || {}) });
     if (opts.restore) await s.#restore(opts.restore);   // resuming: the transcript, the harness state and /work as they were
     s.#emit({ type: "ready", model: s.worker.name, coach: s.coachModel?.name || null, openMs: Math.round(s.box.openMs) });
     return s;
@@ -118,6 +118,12 @@ export class Session {
         if (this.coachPending) { const why = this.coachPending; this.coachPending = null; await this.#coach(why); }
         const msgs = this.#view();
         this.ac = new AbortController();
+        // the gate (opts.gate): the runner's spending cap and "is FastFlowLM up"; throwing a CapError ends the run
+        if (this.opts.gate) {
+          try { await this.opts.gate(this.worker, "worker"); }
+          catch (e) { if (e.name === "CapError") { this.#emit({ type: "error", message: e.message }); return this.#finish(e.message, "cap"); } throw e; }
+          if (this.interrupted) { this.#emit({ type: "interrupted" }); return this.#idle(); }
+        }
         let r;
         try { r = await this.worker.chat(msgs, TOOLS, { signal: this.ac.signal }); }
         catch (e) { if (e.name === "AbortError" || this.interrupted) { this.#emit({ type: "interrupted" }); return this.#idle(); } throw e; }
@@ -223,6 +229,10 @@ export class Session {
 
   async #coach(reason) {
     if (!this.coachModel) return null;
+    if (this.opts.gate) {
+      try { await this.opts.gate(this.coachModel, "coach"); }
+      catch (e) { this.#emit({ type: "status", note: `no coach: ${e.message}`, model: this.worker.name, step: this.state.step }); return null; }
+    }
     try {
       const { hint, cost } = await coachHint(this.coachModel, this.state.task, this.transcript, reason);
       this.state.coachCost += cost;

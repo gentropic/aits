@@ -16,7 +16,8 @@ const ENV = { PYTHONPATH: "/work", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", G
 const SAFE = "PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH; ";
 const sh = (vm, script, args = [], opts = {}) => vm.exec("/bin/sh", ["-c", SAFE + script, "sh", ...args], opts);
 
-export const cacheDir = () => process.env.AITS_CACHE || join(homedir(), ".cache", "aits");
+import { cacheDir } from "./paths.js";
+export { cacheDir };
 const snapPath = (name) => join(cacheDir(), `${name}.snap`);
 
 // one policy for boot and restore (a restore needs the same devices); `gate` opens it during prepare only
@@ -61,10 +62,15 @@ export function clip(text, spillPath) {
 
 /** Restore a sandbox from the snapshot. files: {relative path under /work: content}; commands: {name: fn} host commands.
  *  folder: a real directory to show as /work (read-only underneath, changes in memory on top; see overlay.js). */
-export async function open({ name = "base", memoryMiB = 1024, files = {}, commands = {}, folder = null } = {}) {
+/** A machine restored from the snapshot, with nothing mounted yet: what the daemon keeps warm. */
+export async function boot({ name = "base", memoryMiB = 1024 } = {}) {
   const snap = decodeSnapshot(readFileSync(await prepare({ name, memoryMiB })));
+  return createKernel({ distro: await getDistro(), net, memoryMiB, restore: snap });
+}
+
+export async function open({ name = "base", memoryMiB = 1024, files = {}, commands = {}, folder = null, kernel = null } = {}) {
   const t0 = performance.now();
-  const vm = await createKernel({ distro: await getDistro(), net, memoryMiB, restore: snap });
+  const vm = kernel || await boot({ name, memoryMiB });
   // /work is a host-side MemoryFs. replaceWork() swaps in a new one (undo, resume): the guest caches file data and
   // directory entries, and host-side edits don't invalidate them, so a fresh mount is the only clean way back.
   let fs, mount;

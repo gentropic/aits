@@ -105,7 +105,7 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
 1. **Core**: loop, the four tools, output spill, masking, coach, `--check`. Done 2026-12-16.
 2. **Plain CLI** (`aits -p`) and **the TUI** (+ Sixel). Done 2026-12-17.
 3. **Sessions, undo, resume; your folder with /diff and /apply.** Done 2026-12-17.
-4. **The daemon** (section 8), then the MCP server.
+4. **The daemon** (section 8) and the MCP server. Done 2026-12-17.
 5. **Ladder** as regression tests (lfm3 alone vs + Haiku coach vs Haiku alone on the geo / code / ops sets).
 
 ## Findings behind it (from the unharness rounds)
@@ -138,4 +138,11 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   a whiteout, a directory rename copies the tree up. The folder's size, mtime and sha256 are recorded per path on the
   first change, so `apply` (src/sandbox/diff.js) skips anything edited on disk meanwhile. Checkpoints hold only the
   upper layer. Diffs are Myers, unified, 3 lines of context. Removed directories are removed on apply only if empty.
+- The daemon (2026-12-17): a cold start is already quick (sandbox 190 ms, a whole one-shot Haiku run 1.7-2 s), so
+  aitsd saves little start time; its worth is FastFlowLM managed (up in 3.6-8 s when started), background runs, MCP
+  and the cap. A `Runner` (src/core/runner.js) holds a session plus store, folder, cap and FastFlowLM; the TUI drives
+  one in-process or in the daemon (`RemoteRunner`, same methods). Plain mode uses an `ephemeral` Runner (no store), so
+  it gets the cap too. The thin client loads no sandbox code and skips the JSPI relaunch when the daemon is current.
+  Toasts go through dust-sprites' `/toast` with its per-run `X-DS-Token`. The daemon's token is written only after the
+  pipe is its own (a second aitsd losing the race must not replace it).
 

@@ -26,7 +26,8 @@ process.stdout.write = (chunk, ...rest) => {
 };
 process.env.AITS_IMAGES ??= "blocks";
 const { runTUI } = await import("../src/cli/tui.js");
+const { openRunner } = await import("../src/cli/connect.js");
 // RESUME=1: resume the newest saved session instead of starting one (the first message is then typed at the prompt)
 let resume = null;
 if (process.env.RESUME) { const { SessionStore } = await import("../src/core/store.js"); resume = SessionStore.list()[0]; script.unshift(msgs[0]); }
-await runTUI({ model, coach: "none", task: resume ? null : msgs[0], files: {}, maxSteps: 20, verbose: false, resume, modelGiven: true });
+await runTUI({ model, coach: "none", task: resume ? null : msgs[0], files: {}, maxSteps: 20, verbose: false, resume, modelGiven: true, openRunner });
