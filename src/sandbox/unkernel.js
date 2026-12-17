@@ -12,8 +12,9 @@ import { randomBytes, createHash } from "node:crypto";
 
 // numpy + Pillow (from Alpine's community repo): images and arrays without hand-written PNG bytes. Measured
 // 2026-12-17: snapshot 112 -> 178 MB, open 190 -> 270 ms, `import PIL` ~2.7 s, `import numpy` ~3.1 s in the guest.
+// git, ripgrep, sqlite, graphviz, tree, nodejs: measured 2026-12-17 at 0.03-0.3 s a run (node 1.3 s), so cheap to carry.
 export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreutils", "findutils", "diffutils", "patch", "less", "file",
-                         "py3-numpy", "py3-pillow"];
+                         "py3-numpy", "py3-pillow", "git", "ripgrep", "sqlite", "graphviz", "tree", "nodejs"];
 // the snapshot's name carries the package list, so changing it builds a new one (and prepare() drops the old ones)
 const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).digest("hex").slice(0, 8)}`;
 const MIRROR = "dl-cdn.alpinelinux.org";

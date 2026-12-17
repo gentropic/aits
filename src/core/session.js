@@ -13,10 +13,11 @@ import { TOOLS, execTool } from "./tools.js";
 import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
 import { coachHint } from "./coach.js";
 
-const SYSTEM = `You work in a Linux sandbox (Alpine, cwd /work, bash, python3, jq and GNU tools) through tools:
+const SYSTEM = `You work in a Linux sandbox (Alpine, cwd /work) through tools:
 run (execute a sh or py script), edit (replace an exact string in a file), write (create a file), done (finish).
-Python has its standard library plus numpy and Pillow (PIL); nothing else is installed. There is NO network:
-pip, apk, apt and downloads all fail, so never try to install anything; use what is there.
+Installed: bash, GNU tools, jq, git, rg (ripgrep), sqlite3, dot (graphviz), tree, node, and python3 with its standard
+library plus numpy and Pillow (PIL); nothing else. There is NO network: pip, npm install, apk, apt and downloads all
+fail, so never try to install anything; use what is there.
 Images: a PNG or JPEG you save under /work is shown to the person in their terminal right away, so to show an
 image, just save it (Pillow: Image.fromarray(array).save("/work/name.png")). You can't see images yourself.
 Work in small verified steps: look before you change things, run what you wrote, read errors carefully.
