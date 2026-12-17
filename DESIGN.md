@@ -77,12 +77,36 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
 - Plain ANSI, 256 colours, width-aware, no framework (~300-400 lines). `aits -p "task"` = plain text for scripts and
   other agents.
 
-## 8. Build order
-1. **Core**: loop, the four tools, output spill, masking, coach, `--check`. ~250 lines, headless.
-2. **Ladder**: lfm3 alone vs lfm3 + Haiku coach vs Haiku alone on the existing geo / code / ops task sets.
-3. **TUI** on the same event stream (+ Sixel).
-4. **Snapshots per turn, undo, resume.**
-5. **Daemon** (owned by the laptop's tray agent) for instant starts; `locate` behind its opt-in.
+## 8. The daemon (aitsd), decided 2026-12-17
+- **Why**: instant starts (a sandbox already restored; the `aits` command becomes a thin client on a named pipe),
+  FastFlowLM managed (started on demand, one server shared by every session with a queue, stopped when idle), and
+  sessions that don't need a terminal.
+- **Background runs**: `aits --bg "task"`; `aits attach` / `--resume` reconnects and replays the event log. When one
+  finishes: a **Windows toast only** (no ntfy: noise), e.g. "3 files changed, /apply to review". Nothing is applied
+  without the person. A second terminal can watch a running session read-only.
+- **MCP server**: Claude seats can hand aits a sandboxed task (worker + coach of their choice) and get back the result
+  and a pending diff; applying stays with the person, in aits.
+- **Paid-model cap**: $1/day across all sessions by default (setting). Interactive: asks once per session when passed
+  ("today's paid spend passed $1.00, keep going? y/n"). Background and MCP runs: stop at the cap and wait. Local lfm3
+  is never capped. A per-day, per-model ledger backs it and shows in the tray.
+- **Keep warm** (tray toggle): always / when plugged in (default) / never. On battery the first `aits` pays the cold start.
+- **Host commands live in the daemon**: `locate` (Everything, opt-in, excludes), maybe read-only fleet queries; all
+  behind the approval prompt.
+- **Shape**: the daemon owns sessions; one JSON-lines protocol over `\\.\pipe\aits-<user>` (user-only ACL); a
+  `RemoteSession` mirrors `Session` (on, send, interrupt, coach, approve, diff, apply) so the TUI doesn't know where
+  a session runs. dust-sprites (the tray agent) starts it at login, restarts it, and shows its menu (warm state,
+  running sessions with the live step, today's spend). Crash-safe: sessions are checkpointed already, a crash loses
+  at most the turn in progress, and the client falls back to running in-process. Client and daemon compare code
+  versions; a mismatch restarts the daemon.
+- **Left out on purpose**: any network listener (the pipe only; nothing from the tailnet or the phone), a web UI,
+  scheduled autonomous runs.
+
+## 9. Build order
+1. **Core**: loop, the four tools, output spill, masking, coach, `--check`. Done 2026-12-16.
+2. **Plain CLI** (`aits -p`) and **the TUI** (+ Sixel). Done 2026-12-17.
+3. **Sessions, undo, resume; your folder with /diff and /apply.** Done 2026-12-17.
+4. **The daemon** (section 8), then the MCP server.
+5. **Ladder** as regression tests (lfm3 alone vs + Haiku coach vs Haiku alone on the geo / code / ops sets).
 
 ## Findings behind it (from the unharness rounds)
 - unkernel: boot 83 ms, `exec("true")` 2.8 ms, guest compute ~45-50x slower than native, so heavy work belongs in
