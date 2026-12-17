@@ -1,0 +1,87 @@
+# aits: design (2026-12-16)
+
+## 1. What it is
+`aits "task"` gives a model a Linux machine and a task. Code mode: one sandbox, a few explicit tools, and a person
+who can watch, interrupt and undo. Local-first: the default worker is a small model on the laptop's NPU; a stronger,
+cheap API model coaches it.
+
+## 2. Pieces
+```
+aits (CLI/TUI) --> aitsd (resident daemon, optional)
+                     |- sandbox pool: unkernel (Linux in wasm), Alpine snapshot (~100 MB) restored and ready
+                     |- model router: FastFlowLM lfm3 on the NPU (128K) . Haiku . any OpenAI-compatible endpoint
+                     '- sessions: transcript + machine snapshots, on disk
+```
+- **Instant starts** come from the daemon: one sandbox restored and the local model warm (both idle at ~0 CPU).
+  `aits` connects; first token in under a second. Without the daemon `aits` still works cold (~300 ms + model start).
+- **One bundled file**: Node + unkernel via esbuild or Node SEA, no npm resolution at start.
+
+## 3. The sandbox
+- Alpine + python3, jq, GNU tools (~100 MB snapshot; restore ~115 ms, boot from scratch 83 ms).
+- Network **closed** by default; per-session allowlist.
+- `/work` is the task's space. The current directory can be mounted **read-only**; changes come back as a **diff the
+  person approves**, never written straight to the host.
+- **A snapshot every turn** (delta snapshots): `/undo` rolls the whole machine back a step, `/undo 5` five.
+- **Sessions = snapshot + transcript**: `aits --resume` restores the machine exactly as it was, plus the conversation.
+
+## 4. Tools (few, explicit, required arguments; small models fill optional ones badly)
+| Tool | What |
+|---|---|
+| `run(code, lang)` | execute in the sandbox (`sh` or `py`); output capped at ~4K chars, full text in `/work/.out/N` |
+| `edit(path, old, new)` | exact-string replace; error if not unique |
+| `write(path, content)` | new files |
+| `done(summary)` | ends the task (runs `--check` if one was given) |
+| host commands | per task: domain tools exposed as commands inside the sandbox, usable from scripts too |
+
+Side-effect host commands (anything leaving the sandbox) **pause and ask** in the TUI.
+
+**`locate` (opt-in)**: the Everything CLI (`es.exe`) on the Windows host, returning **paths only** (name, size, date).
+To use a file, the model asks, the person approves, and it is **copied into `/work`**. Hard exclude list: work drives
+and work folders, credential folders, `.ssh`, `.env`-style secret files.
+
+## 5. Context policy
+- **128K window by default** (measured: FLM serves lfm3 at `-c 131072` on the NPU; a needle at the start was found
+  at 8K/31K/62K/123K prompt tokens). 128K is the ceiling, not the target: per-turn cost grows with context
+  (~13 s per turn at 8K, ~67 s at 62K, even with the prefix cache).
+- **Mask old tool outputs** after N turns (`[output of step 4: 312 lines, in /work/.out/4]`); everything stays on disk.
+- **A ledger** kept by the harness (task, files touched, checks passed or failed), re-injected near the top.
+- A structured summary only past ~100K, written by the coach model, not the small worker.
+
+## 6. Models and the coach
+- **Worker**: lfm3 1.7B on the NPU by default; `--model` for Haiku, Qwen, anything OpenAI-compatible.
+- **Coach** (Haiku): triggered when the worker repeats itself (same command 3x), says it's stuck, a `--check` fails
+  twice, or the person presses `c`. Reads the transcript, sends **one line** back.
+  Evidence: lfm3 failed a desurvey bug three ways (plain, "test more inputs", self-briefing) and passed in 8 calls
+  after one coaching line ("trig takes radians, check every angle"). Its gap is a missing fact, not effort.
+- **`--check "cmd"` (opt-in)**: for tasks with a real test. `done` runs it and feeds back the first failure.
+  Interactive use has no verify step: the person is the check.
+
+## 7. The interface
+- **Normal scrollback**, no fullscreen takeover: scroll, copy and pipe as usual.
+- **One live status line** at the bottom: model, turn, context used / 128K, cost, elapsed, a quiet spinner. The only
+  thing that redraws.
+- **A block per step**: the model's thinking dimmed, code with syntax colours, output trimmed with `[+312 lines]`,
+  expandable.
+- **Images via Sixel** (Windows Terminal 1.22+, xterm, WezTerm, foot): plots, stereonets, variograms or any image
+  the model makes appear inline; half-block/braille fallback; a file path in plain mode.
+- Diffs in colour; approvals in a clear box with `y / n / e(dit)`.
+- Keys: `Esc` interrupt, `u` undo, `c` coach, `o` open the last full output in `less`.
+- Plain ANSI, 256 colours, width-aware, no framework (~300-400 lines). `aits -p "task"` = plain text for scripts and
+  other agents.
+
+## 8. Build order
+1. **Core**: loop, the four tools, output spill, masking, coach, `--check`. ~250 lines, headless.
+2. **Ladder**: lfm3 alone vs lfm3 + Haiku coach vs Haiku alone on the existing geo / code / ops task sets.
+3. **TUI** on the same event stream (+ Sixel).
+4. **Snapshots per turn, undo, resume.**
+5. **Daemon** (owned by the laptop's tray agent) for instant starts; `locate` behind its opt-in.
+
+## Findings behind it (from the unharness rounds)
+- unkernel: boot 83 ms, `exec("true")` 2.8 ms, guest compute ~45-50x slower than native, so heavy work belongs in
+  host commands and the guest does glue.
+- lfm3 on the NPU (FastFlowLM): 20-27 tok/s decode, ~300 tok/s prefill (nearly flat to 123K), CPU at idle.
+  A good grounded unix worker; weak at stepping back and at root cause.
+- Masking old observations matches LLM summaries at about half the cost (compaction report, 2026-12-12).
+- Cost reference (OpenRouter, per 1M tokens, 2026-12-16): Haiku 5.5 $0.10 in / $0.50 out / $0.01 cached;
+  lfm3 1.7B $0.08 / $0.20 / $0.02 (free tier: 20 req/min, 1000/day on this account). In agent loops (mostly cached
+  input) Haiku costs about the same as lfm3; the local model's value is free, offline and private.
