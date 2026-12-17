@@ -9,7 +9,7 @@ const [model = "haiku", ...msgs] = process.argv.slice(2);
 const script = [...msgs.slice(1), ""];
 const stdin = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode(v) { this.isRaw = v; return this; } });
 Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
-Object.assign(process.stdout, { isTTY: true, columns: 100, rows: 40 });
+Object.assign(process.stdout, { isTTY: true, columns: +process.env.COLS || 100, rows: 40 });
 
 const write = process.stdout.write.bind(process.stdout);
 let typed = 0;

@@ -15,6 +15,26 @@ const NO_COLOR = !!process.env.NO_COLOR;
 const sgr = (code) => (s) => (NO_COLOR ? s : `\x1b[${code}m${s}\x1b[0m`);
 const dim = sgr("2"), bold = sgr("1"), red = sgr("31"), green = sgr("32"), yellow = sgr("33"), blue = sgr("34"), magenta = sgr("35"), cyan = sgr("36");
 const cols = () => out.columns || 100;
+// readable widths on wide terminals: prose wraps at AITS_WIDTH (default 100), code and output blocks stop at 160
+const PROSE = Math.max(40, +process.env.AITS_WIDTH || 100);
+const proseW = () => Math.min(cols() - 1, PROSE);
+const blockW = () => Math.min(cols(), 160);
+/** Word-wrap plain text to w columns, keeping blank lines, list indents and fenced code as they are. */
+function wrap(text, w = proseW()) {
+  let fenced = false;
+  return text.split("\n").map((line) => {
+    if (/^\s*```/.test(line)) { fenced = !fenced; return line; }
+    if (fenced || line.length <= w) return line;
+    const indent = line.match(/^(\s*(?:[-*•]|\d+[.)])?\s*)/)[1], pad = " ".repeat(indent.length), lines = [];
+    let cur = "";
+    for (const word of line.slice(indent.length).split(/ +/)) {
+      if (cur && (indent.length + cur.length + 1 + word.length) > w) { lines.push(cur); cur = word; }
+      else cur = cur ? `${cur} ${word}` : word;
+    }
+    lines.push(cur);
+    return lines.map((l, i) => (i ? pad : indent) + l).join("\n");
+  }).join("\n");
+}
 const visible = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
 const cut = (s, w) => (visible(s).length <= w ? s : visible(s).slice(0, Math.max(0, w - 1)) + "…");
 
@@ -48,7 +68,7 @@ const md = (t) => NO_COLOR ? t : t.replace(/\*\*([^*]+)\*\*/g, (_, x) => bold(x)
   .replace(/^(#{1,4}) (.*)$/gm, (_, h, x) => bold(x));
 
 function block(text, n, indent = "  ", colour = (s) => s) {
-  const lines = String(text).replace(/\s+$/, "").split("\n"), w = cols() - indent.length - 1;
+  const lines = String(text).replace(/\s+$/, "").split("\n"), w = blockW() - indent.length - 1;
   const shown = lines.slice(0, n).map((l) => indent + colour(cut(l, w)));
   if (lines.length > n) shown.push(indent + dim(`[+${lines.length - n} lines]`));
   return shown.join("\n");
@@ -98,8 +118,8 @@ export async function runTUI(o) {
   const onEvent = (ev) => {
     switch (ev.type) {
       case "ready": screen.print(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s · images: ${term.images}`)); break;
-      case "thinking": screen.print(block(ev.text, o.verbose ? 40 : 6, "  ", dim)); break;
-      case "text": screen.print(md(ev.text.replace(/\s+$/, ""))); break;
+      case "thinking": screen.print(block(wrap(ev.text, proseW() - 2), o.verbose ? 40 : 6, "  ", dim)); break;
+      case "text": screen.print(md(wrap(ev.text.replace(/\s+$/, "")))); break;
       case "step.start": {
         st.step = ev.step; st.phase = `running ${ev.tool}`;
         const { tool, args } = ev;
@@ -120,7 +140,7 @@ export async function runTUI(o) {
         break;
       }
       case "image": showImage(ev.path); break;
-      case "coach": screen.print(yellow(`☛ coach (${ev.reason}): `) + ev.hint); break;
+      case "coach": screen.print(wrap(yellow(`☛ coach (${ev.reason}): `) + ev.hint, proseW() + 10)); break;
       case "check": screen.print(ev.ok ? green("✓ check passed") : red(`✗ check failed (exit ${ev.exit})\n`) + (ev.ok ? "" : block(ev.output, 6, "  │ "))); break;
       case "status":
         if (ev.note) screen.print(yellow(`  ${ev.note}`));
@@ -131,7 +151,7 @@ export async function runTUI(o) {
       case "error": screen.print(red(`error: ${ev.message}`) + (/ECONNREFUSED/.test(ev.message) && o.model === "lfm3" ? dim("\n  (lfm3 needs FastFlowLM: flm serve lfm3:1.7b -c 131072, or pick another model with -m)") : "")); break;
       case "done": {
         const tag = { done: green("done"), text: green("answered"), check_failed: red("check still failing"), max_steps: yellow("out of steps"), error: red("error") }[ev.reason] || ev.reason;
-        if (ev.reason === "done" && ev.summary) screen.print(md(ev.summary));
+        if (ev.reason === "done" && ev.summary) screen.print(md(wrap(ev.summary)));
         screen.print(dim("— ") + tag + dim(` · ${ev.steps} steps · ${(ev.elapsedMs / 1000).toFixed(1)} s · $${ev.cost.toFixed(4)}`));
         break;
       }

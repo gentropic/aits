@@ -196,6 +196,7 @@ usage: aits [options] ["task"]                       on a terminal: the interact
 
 TUI keys: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits.
 When it waits, type the next message; an empty line quits. Images: AITS_IMAGES=sixel|blocks|off (default: ask the terminal).
+Prose wraps at AITS_WIDTH columns (default 100), however wide the terminal.
 
 Exit status: 0 done, 1 check still failing or out of steps, 2 error, 130 interrupted.
 Keys: ANTHROPIC_API_KEY / OPENROUTER_API_KEY, or ~/.config/aits/keys/<provider>.key.
