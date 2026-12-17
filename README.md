@@ -45,6 +45,13 @@ project also has a memory: notes under `~/.local/share/aits/memory/<project>/` (
 quit (and after background runs) the coach curates them: adds what's worth keeping, merges, drops what turned out
 wrong, and prints what changed. `/memory` shows the index. Memory isn't rolled back by `/undo`.
 
+**Reaching out, switching, saving.** The sandbox has no network, but the agent can run `fetch URL` (like `curl -sL`:
+`fetch URL > file`, or `fetch --text URL` for a page as text); each fetch asks you (y / n / a = always for that site
+this session). Plain runs refuse it unless `--yes`; background and MCP runs refuse it. `/model haiku` switches the
+worker mid-session (conversation and files carry over). `/save-task [name]` saves the session as a task: its starting
+files, every message you sent and a check command; `node bench/ladder.js [--arms lfm3,lfm3+haiku,haiku] [tasks]`
+replays saved tasks against each arm and prints pass/steps/cost.
+
 **The daemon (`aitsd`).** dust-sprites (the tray agent) starts it at login and restarts it if it stops; `aits --bg`
 starts it if needed. It keeps a sandbox warm, starts FastFlowLM when a local model is wanted (and keeps it warm), runs
 sessions that don't need a terminal, and keeps the ledger. Without it everything still runs in-process.

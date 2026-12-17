@@ -90,7 +90,7 @@ export async function runPlain(o) {
   await prepare({ log: say });
   const render = o.json ? (ev) => process.stdout.write(JSON.stringify(ev) + "\n") : o.quiet ? () => {} : renderer(o);
   const flm = new FlmManager({ log: say });
-  const s = await Runner.create({ model: o.model, coach, files, check: o.check, maxSteps: o.maxSteps, log: o.log, ephemeral: true, interactive: false },
+  const s = await Runner.create({ model: o.model, coach, files, check: o.check, maxSteps: o.maxSteps, log: o.log, ephemeral: true, interactive: false, yes: o.yes },
                                 { flm, on: render });
   s.on((ev) => { if (ev.type === "approval.request") { if (!o.json && !o.quiet) err(yellow(`  refused (no prompt in plain mode): ${ev.describe}`)); s.approve(ev.id, !!o.yes); } });
 
@@ -196,7 +196,7 @@ usage: aits [options] ["task"]                       on a terminal: the interact
       --log FILE       also append every event to FILE as JSONL
   -v, --verbose        show the model's thinking and longer outputs
   -q, --quiet          print only the final answer
-  -y, --yes            approve host commands that ask (none yet in plain mode)
+  -y, --yes            approve host commands that ask (fetch) without asking; plain mode refuses them otherwise
   -h, --help
 
 the daemon (aitsd; dust-sprites starts it at login, --bg starts it if needed):

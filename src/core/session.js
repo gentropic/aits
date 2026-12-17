@@ -17,7 +17,9 @@ const SYSTEM = `You work in a Linux sandbox (Alpine, cwd /work) through tools:
 run (execute a sh or py script), edit (replace an exact string in a file), write (create a file), done (finish).
 Installed: bash, GNU tools, jq, git, rg (ripgrep), sqlite3, dot (graphviz), tree, node, and python3 with its standard
 library plus numpy, pandas, scipy, matplotlib and Pillow (PIL); nothing else. There is NO network: pip, npm install,
-apk, apt and downloads all fail, so never try to install anything; use what is there. In py runs numpy, pandas,
+apk, apt and downloads all fail, so never try to install anything; use what is there. The one way out is "fetch URL" (like curl -sL: the body
+on stdout, so "fetch URL > file" saves it; "fetch --text URL" gives a web page as plain text). Every fetch asks the
+person first, so say why you need it. In py runs numpy, pandas,
 scipy and matplotlib are pre-loaded, so importing them is instant there (prefer py runs for Python work).
 Each call runs in a fresh machine: files you write persist (in /work, /tmp and ~), and the working directory carries
 over between sh calls, but nothing keeps running between calls (no background processes) and variables don't carry over.
@@ -27,6 +29,11 @@ nothing. You can't see images yourself.
 Work in small verified steps: look before you change things, run what you wrote, read errors carefully.
 Long outputs are cut and saved to a file: grep or head that file instead of printing everything again.
 When the task is complete, call done with a short summary and the result.`;
+
+/** Write a message to a host command's stderr; returns {} (spread into the command's result). */
+async function say(call, text) { try { const w = call.stderr.getWriter(); await w.write(text); w.releaseLock(); } catch { } return {}; }
+/** Write data to a host command's stdout; returns {}. */
+async function out(call, data) { try { const w = call.stdout.getWriter(); await w.write(data); w.releaseLock(); } catch { } return {}; }
 
 class Queue {
   constructor() { this.items = []; this.waiters = []; this.closed = false; this.listeners = []; }
@@ -46,7 +53,7 @@ export class Session {
     const s = new Session(opts);
     s.worker = resolveModel(opts.model || "lfm3");
     s.coachModel = opts.coach ? resolveModel(opts.coach) : null;
-    s.box = await openSandbox({ files: opts.restore ? {} : opts.files || {}, folder: opts.folder || null, mounts: opts.mounts || [], commands: s.#wrapCommands(opts.commands || {}) });
+    s.box = await openSandbox({ files: opts.restore ? {} : opts.files || {}, folder: opts.folder || null, mounts: opts.mounts || [], commands: s.#wrapCommands({ ...s.#builtins(), ...(opts.commands || {}) }) });
     if (opts.restore) await s.#restore(opts.restore);   // resuming: the transcript, the harness state and /work as they were
     s.#emit({ type: "ready", model: s.worker.name, coach: s.coachModel?.name || null, openMs: Math.round(s.box.openMs) });
     return s;
@@ -61,6 +68,7 @@ export class Session {
                    runs: new Map(), coached: new Set(), busy: false, result: null,
                    maskBefore: 0, ledger: "", ledgerStep: 0, turns: 0 };
     this.pendingApprovals = new Map();
+    this.allowed = new Set();   // "command:key" approved "always" for this session (e.g. fetch:example.org)
     if (opts.on) this.on(opts.on);   // a listener from the start, so it sees "ready" too
   }
 
@@ -92,7 +100,7 @@ export class Session {
   }
 
   /** Answer an approval.request. */
-  approve(id, yes) { const p = this.pendingApprovals.get(id); if (p) { this.pendingApprovals.delete(id); p(!!yes); } }
+  approve(id, yes) { const p = this.pendingApprovals.get(id); if (p) { this.pendingApprovals.delete(id); p(yes === "always" ? "always" : !!yes); } }
 
   async close() { await this.box?.close(); this.events.close(); }
 
@@ -269,19 +277,67 @@ export class Session {
   #idle() { this.#emit({ type: "idle" }); return null; }
 
   // host commands: {name: fn} or {name: {fn, sideEffect: true, describe(c)}}; side effects wait for approve()
+  // host commands: {name: fn} or {name: {fn, sideEffect: true, describe(call), key(call)}}. A side-effect command asks the
+  // person (approval.request) unless opts.approve says otherwise: "ask" (interactive, default), "yes" (plain --yes),
+  // "refuse" (background, MCP: nobody to ask). Answering "always" allows that command + key (e.g. a site) for the session.
   #wrapCommands(commands) {
     const out = {};
     for (const [name, c] of Object.entries(commands)) {
       const spec = typeof c === "function" ? { fn: c } : c;
       out[name] = !spec.sideEffect ? spec.fn : async (call) => {
-        const id = `${name}-${Date.now()}`;
-        const yes = await new Promise((resolve) => {
-          this.pendingApprovals.set(id, resolve);
-          this.#emit({ type: "approval.request", id, command: name, args: call.args, describe: spec.describe?.(call) || `${name} ${call.args.join(" ")}` });
-        });
+        const mode = this.opts.approve || (this.opts.interactive ? "ask" : "refuse");
+        const key = `${name}:${spec.key?.(call) ?? ""}`;
+        let yes = mode === "yes" || this.allowed.has(key);
+        if (!yes && mode === "refuse") return { exitCode: 1, ...(await say(call, `${name}: needs the person's approval, and nobody can answer in this run; do without it\n`)) };
+        if (!yes) {
+          const id = `${name}-${Date.now()}`;
+          const answer = await new Promise((resolve) => {
+            this.pendingApprovals.set(id, resolve);
+            this.#emit({ type: "approval.request", id, command: name, args: call.args, describe: spec.describe?.(call) || `${name} ${call.args.join(" ")}`,
+                         always: !!spec.key });
+          });
+          if (answer === "always") this.allowed.add(key);
+          yes = !!answer;
+        }
         return yes ? spec.fn(call) : `${name}: refused by the person\n`;
       };
     }
     return out;
+  }
+
+  /** The built-in host commands. fetch: the one way out of the closed network, one approved URL at a time. Like
+   *  `curl -sL`: the body goes to stdout (save it with `> file` inside the machine), a status line to stderr. */
+  #builtins() {
+    const parse = (args) => ({ url: args.find((x) => /^https?:\/\//i.test(x)) || args.find((x) => !x.startsWith("-")) || "", text: args.includes("--text") });
+    const host = (u) => { try { return new URL(u).host; } catch { return ""; } };
+    return {
+      fetch: {
+        sideEffect: true,
+        key: (call) => host(parse(call.args).url),
+        describe: (call) => `fetch ${parse(call.args).url}`,
+        fn: async (call) => {
+          const { url, text } = parse(call.args);
+          if (!/^https?:\/\//i.test(url)) throw new Error("usage: fetch [--text] URL   (http/https; save with: fetch URL > file)");
+          const r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(60_000), headers: { "User-Agent": "aits-fetch/0.1" } });
+          const type = r.headers.get("content-type") || "";
+          const buf = Buffer.from(await r.arrayBuffer());
+          if (buf.length > 50 << 20) throw new Error(`${buf.length} bytes: over the 50 MB fetch limit`);
+          await say(call, `fetch: HTTP ${r.status}, ${buf.length} bytes, ${type || "unknown type"}\n`);
+          if (!text) return { exitCode: r.ok ? 0 : 22, ...(await out(call, buf)) };   // 22 = curl -f's "HTTP error"
+          let t = buf.toString("utf8");
+          if (/html/i.test(type)) t = t.replace(/<(script|style)[\s\S]*?<\/\1>/gi, "").replace(/<[^>]+>/g, " ")
+            .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n\n");
+          return { exitCode: r.ok ? 0 : 22, ...(await out(call, t.trim() + "\n")) };
+        },
+      },
+    };
+  }
+
+  /** Switch the worker model (idle only); the conversation carries over. */
+  setWorker(name) {
+    if (this.state.busy) throw new Error("busy: wait for the turn to end");
+    this.worker = resolveModel(name);
+    this.#emit({ type: "status", note: `worker is now ${this.worker.name} (the conversation and files carry over)`, model: this.worker.name, step: this.state.step });
+    return this.worker.name;
   }
 }

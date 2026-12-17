@@ -76,6 +76,8 @@ const CURATOR = `You keep the memory of a project for an AI agent that works on 
 notes and the transcript of the session that just ended. Update the memory so the next session starts informed:
 - keep only DURABLE facts about the project: how its data, files, tools and tests work, conventions, gotchas, what the
   person prefers. Never task progress, never one-off results, never secrets.
+- never note anything about the sandbox, its tools (run/edit/write/done, fetch), or how the agent works: every session is
+  told that already. Only the project and the person. Remove existing notes of that kind.
 - one topic per file, short (a few lines); merge duplicates; fix or remove notes the session showed to be wrong.
 - MEMORY.md is the index: one line per note, "- [title](file.md): one-line hook".
 - the project's instruction files (AGENTS.md / CLAUDE.md, shown to you below) are already given to every session: never

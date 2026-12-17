@@ -32,7 +32,8 @@ const MIRROR = "dl-cdn.alpinelinux.org";
 const ENV = { PYTHONPATH: "/work", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user",
               MPLBACKEND: "Agg",                    // matplotlib writes files only; plt.show() can't look for a display
               MPLCONFIGDIR: "/var/cache/aits-mpl",  // its font cache, built into the snapshot (home is a mount, empty at first)
-              OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", PATH: "/usr/sbin:/usr/bin:/sbin:/bin" };
+              OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1",
+              PATH: "/run/kw/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" };   // /run/kw/bin: unkernel puts host commands (fetch) there
 const TMP_KEEP_BYTES = 64 << 20;   // files in /tmp or ~ bigger than this aren't stored in checkpoints
 
 const snapPath = (name) => join(cacheDir(), `${name}.snap`);

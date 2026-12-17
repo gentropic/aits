@@ -101,6 +101,7 @@ async function probeTerminal() {
 
 const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (write changes to disk, after asking) · /undo (take back the last turn)
           /memory (what aits remembers about this project; the coach updates it when you quit)
+          /model [name] (switch the worker mid-session) · /save-task [name] (this session as a ladder task)
           /exit (or /quit, /q, an empty line) · /help
 while it works: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits
 anything else you type is the next message to the model; ↑/↓ history, ←/→ Home/End, Ctrl-U/K/W, pastes keep their lines
@@ -161,7 +162,7 @@ export async function runTUI(o) {
         else { st.prompt = ev.prompt || st.prompt; st.soft = ev.soft; st.window = ev.window; st.cost = ev.cost; }
         break;
       case "pending": screen.print(dim(`  in the sandbox, not on disk: ${ev.summary} · /diff to see · /apply to write`)); break;
-      case "approval.request": approvals.push(ev); screen.print(yellow(`? ${ev.describe}  `) + bold("y/n")); break;
+      case "approval.request": approvals.push(ev); screen.print(yellow(`? ${ev.describe}  `) + bold(ev.always ? "y/n/a" : "y/n") + (ev.always ? dim("  (a = always, for this site, this session)") : "")); break;
       case "interrupted": screen.print(yellow("  stopped")); break;
       case "error": screen.print(red(`error: ${ev.message}`)); break;
       case "done": {
@@ -191,7 +192,10 @@ export async function runTUI(o) {
     if (key.ctrl && key.name === "c") { if (++st.interrupts > 1) quit(130); screen.print(yellow("  stopping after this step (Ctrl-C again quits)")); runner.interrupt(); return; }
     if (approvals.length) {
       const a = approvals[0];
-      if (str === "y" || str === "n") { approvals.shift(); runner.approve(a.id, str === "y"); screen.print(dim(`  ${str === "y" ? "approved" : "refused"}`)); }
+      if (str === "y" || str === "n" || (str === "a" && a.always)) {
+        approvals.shift(); runner.approve(a.id, str === "a" ? "always" : str === "y");
+        screen.print(dim(`  ${str === "a" ? "approved, and from now on for this site" : str === "y" ? "approved" : "refused"}`));
+      }
       return;
     }
     if (key.name === "escape") { screen.print(yellow("  stopping after this step")); runner.interrupt(); }
@@ -308,6 +312,19 @@ export async function runTUI(o) {
     if (/^\/(exit|quit|q)$/i.test(msg)) break;
     if (/^\/(help|\?)$/i.test(msg)) { out.write(dim(HELP_TEXT) + "\n"); msg = null; continue; }
     if (/^\/undo$/i.test(msg)) { prefill = await undo(); msg = null; continue; }
+    if (/^\/model\b/i.test(msg)) {
+      const name = msg.split(/\s+/)[1];
+      if (!name) screen.print(dim(`  worker: ${st.model}${coach ? ` · coach ${coach}` : ""}  ·  /model <name> to switch: ${Object.keys(MODELS).join(", ")}, openrouter:<id>`));
+      else { try { st.model = await runner.setModel(name); } catch (e) { screen.print(red(`  ${e.message}`)); } }   // the session announces it
+      msg = null; continue;
+    }
+    if (/^\/save-task\b/i.test(msg)) {
+      const name = msg.replace(/^\/save-task\s*/i, "").trim();
+      const check = (await input.readLine({ prompt: `check command for this task (exit 0 = pass; empty = none${o.check ? `, default ${o.check}` : ""}): `, history: false })) || o.check || "";
+      try { const r = await runner.saveTask({ name, check }); screen.print(green(`  saved task ${r.name}`) + dim(` (${r.messages} message${r.messages === 1 ? "" : "s"}, ${r.files} files${check ? `, check: ${check}` : ", no check"}) · replay: node bench/ladder.js ${r.name}`)); }
+      catch (e) { screen.print(red(`  ${e.message}`)); }
+      msg = null; continue;
+    }
     if (/^\/memory$/i.test(msg)) { const idx = (await runner.memoryIndex()).trim(); screen.print(idx ? md(idx) : dim("  no project memory yet: it's written when a session ends (the coach curates it)")); msg = null; continue; }
     if (/^\/diff( all)?$/i.test(msg)) { folder ? showDiff(await runner.diff(), /all$/i.test(msg)) : screen.print(dim("  no folder mounted: /work is scratch")); msg = null; continue; }
     if (/^\/apply$/i.test(msg)) { if (folder) { const l = await runner.diff(); showDiff(l); await applyFlow(l); } else screen.print(dim("  no folder mounted")); msg = null; continue; }

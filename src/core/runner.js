@@ -11,6 +11,7 @@ import { SessionStore } from "./store.js";
 import { changesOf, describe, apply } from "../sandbox/diff.js";
 import { readConfig, spentToday, addSpend, isPaid, CapError, money } from "./ledger.js";
 import { instructions, memoryDir, memoryPrompt, curate } from "./memory.js";
+import { saveTaskFrom } from "./tasks.js";
 
 const FOLDER_NOTE = "/work is the person's own project folder. Your changes stay in the sandbox until they review and apply them, so edit freely, but keep changes focused on the task.";
 const stripNote = (t) => String(t || "").replace(/\n\n\((Input files|The piped input).*$/s, "");
@@ -50,6 +51,8 @@ export class Runner {
     this.session = await Session.create({
       model: this.o.model, coach: this.o.coach || null, files: cp ? {} : this.o.files || {}, folder: this.folder,
       check: this.o.check, maxSteps: this.o.maxSteps || 40, logFile: this.o.log, interactive: this.o.interactive !== false,
+      // fetch & co.: ask the person in the TUI; plain mode only with --yes; background and MCP runs can't ask
+      approve: this.o.bg ? "refuse" : this.o.interactive === false ? (this.o.yes ? "yes" : "refuse") : "ask",
       restore: cp || undefined, systemExtra: this.#systemExtra(), mounts: [{ path: "/memory", dir: this.memDir }],
       gate: (model, role) => this.#gate(model, role), on: (ev) => this.#onEvent(ev),
     });
@@ -110,9 +113,21 @@ export class Runner {
     if (!yes) throw new CapError(spent, cap);
   }
 
-  approve(id, yes) {
+  approve(id, yes) {   // yes: true | false | "always" (a host command: allowed for that site for the rest of the session)
     const p = this.approvals.get(id);
     if (p) { this.approvals.delete(id); p(!!yes); } else this.session.approve(id, yes);
+  }
+
+  /** Switch the worker model for the following turns (the conversation and files carry over). */
+  setModel(name) {
+    const got = this.session.setWorker(name);
+    if (this.store) { this.store.meta.model = got; this.store.saveMeta(); }
+    return got;
+  }
+
+  /** Save this session as a task the ladder can replay: the starting files, every message the person sent, a check. */
+  saveTask({ name = "", check = "" } = {}) {
+    return saveTaskFrom(this, { name, check });
   }
 
   /** A message from the person; checkpoints when the run stops. Resolves with the Session's result (null = idle). */

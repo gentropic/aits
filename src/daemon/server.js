@@ -20,7 +20,7 @@ const LOG = join(dataDir(), "aitsd.log");
 const log = (m) => { try { mkdirSync(dataDir(), { recursive: true }); appendFileSync(LOG, `${new Date().toISOString()} ${m}\n`); } catch { } };
 const FLM_IDLE_MS = 15 * 60_000;
 const RUNNER_METHODS = new Set(["send", "interrupt", "coach", "approve", "state", "recap", "undo", "diff", "pendingSummary", "apply", "readFile", "copyOut",
-                                "curateMemory", "memoryIndex"]);
+                                "curateMemory", "memoryIndex", "setModel", "saveTask"]);
 
 const finished = new Map();   // sid -> {result, diff, pending} of background runs that already closed (for `wait`)
 const live = new Map();   // sid -> {runner, clients:Set<sock>, log:[], bg, result, waiters:[]}
