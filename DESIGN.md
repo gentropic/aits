@@ -73,7 +73,7 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
 - **Images via Sixel** (Windows Terminal 1.22+, xterm, WezTerm, foot): plots, stereonets, variograms or any image
   the model makes appear inline; half-block/braille fallback; a file path in plain mode.
 - Diffs in colour; approvals in a clear box with `y / n / e(dit)`.
-- Keys: `Esc` interrupt, `u` undo, `c` coach, `o` open the last full output in `less`.
+- Keys: `Esc` interrupt, `u` undo (with snapshots, step 4), `c` coach (waits for a safe point between steps), `o` print the last full output.
 - Plain ANSI, 256 colours, width-aware, no framework (~300-400 lines). `aits -p "task"` = plain text for scripts and
   other agents.
 

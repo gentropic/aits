@@ -26,7 +26,7 @@ function excerpt(text, n, indent = "  ", note = "") {
 
 // ---------------------------------------------------------------- inputs
 /** -i paths -> {relative path under /work: Buffer}. A directory goes in as /work/<name>/..., "." as its contents. */
-function collectInputs(paths, skip = []) {
+export function collectInputs(paths, skip = []) {
   const files = {};
   let total = 0;
   // never copy in our own stdout/stderr redirect targets (`aits -i . > answer.txt`) or the --out directory
@@ -80,8 +80,7 @@ export async function runPlain(o) {
     files["stdin.txt"] = stdin;
     task += "\n\n(The piped input is in /work/stdin.txt.)";
   }
-  const names = Object.keys(files).filter((n) => n !== "stdin.txt");
-  if (names.length) task += `\n\n(Input files are in /work: ${names.length > 20 ? names.slice(0, 20).join(", ") + `, and ${names.length - 20} more` : names.join(", ")}.)`;
+  task += inputNote(files);
 
   // default coach: Haiku, for workers that aren't already Claude models
   const claudeWorker = MODELS[o.model]?.provider === "anthropic";
@@ -166,10 +165,18 @@ function renderer(o) {
   };
 }
 
+/** "(Input files are in /work: ...)" for the first message, or "". */
+export function inputNote(files) {
+  const names = Object.keys(files).filter((n) => n !== "stdin.txt");
+  if (!names.length) return "";
+  return `\n\n(Input files are in /work: ${names.length > 20 ? names.slice(0, 20).join(", ") + `, and ${names.length - 20} more` : names.join(", ")}.)`;
+}
+
 export function usage(msg) { return Object.assign(new Error(msg), { usage: true }); }
 export const HELP = `aits: agent in the shell. A model gets a Linux sandbox (no network) and your task.
 
-usage: aits -p [options] "task"
+usage: aits [options] ["task"]                       on a terminal: the interactive TUI
+       aits -p [options] "task"                       plain: progress on stderr, the answer on stdout
        cat log.txt | aits -p "what failed here?"      (piped input lands in /work/stdin.txt)
        echo "task" | aits -p                          (or the task itself comes from stdin)
 
@@ -186,6 +193,9 @@ usage: aits -p [options] "task"
   -q, --quiet          print only the final answer
   -y, --yes            approve host commands that ask (none yet in plain mode)
   -h, --help
+
+TUI keys: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits.
+When it waits, type the next message; an empty line quits. Images: AITS_IMAGES=sixel|blocks|off (default: ask the terminal).
 
 Exit status: 0 done, 1 check still failing or out of steps, 2 error, 130 interrupted.
 Keys: ANTHROPIC_API_KEY / OPENROUTER_API_KEY, or ~/.config/aits/keys/<provider>.key.

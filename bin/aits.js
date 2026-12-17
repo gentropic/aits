@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// aits: agent in the shell. For now the only front end is plain (-p); the TUI comes next and becomes the default on a terminal.
+// aits: agent in the shell. On a terminal: the TUI. With -p, or when piped: plain (progress on stderr, answer on stdout).
 import { parseArgs } from "node:util";
 import { ensureJSPI } from "../src/index.js";
-import { runPlain, HELP, usage } from "../src/cli/plain.js";
+import { runPlain, HELP, usage, collectInputs, inputNote } from "../src/cli/plain.js";
 
 await ensureJSPI();
 
@@ -30,6 +30,7 @@ try {
   const maxSteps = values["max-steps"] ? Number(values["max-steps"]) : 40;
   if (!Number.isInteger(maxSteps) || maxSteps < 1) throw usage("--max-steps wants a positive whole number");
   o = {
+    plain: !!values.plain,
     task: positionals.join(" ").trim() || null,
     model: values.model || process.env.AITS_MODEL || "lfm3",
     coach: values.coach ?? process.env.AITS_COACH,
@@ -42,8 +43,12 @@ try {
   process.exit(2);
 }
 
+const plain = o.plain || !process.stdin.isTTY || !process.stdout.isTTY;
 try {
-  process.exit(await runPlain(o));
+  if (plain) process.exit(await runPlain(o));
+  const { runTUI } = await import("../src/cli/tui.js");
+  const files = collectInputs(o.inputs, [o.out, o.log]);
+  await runTUI({ ...o, files, inputNote: inputNote(files) });
 } catch (e) {
   const hint = /ECONNREFUSED.*52625|127\.0\.0\.1:52625/.test(String(e.message)) || (e.code === "ECONNREFUSED" && o.model === "lfm3")
     ? "\n(lfm3 runs on FastFlowLM: start it with `flm serve lfm3:1.7b -c 131072`, or pick another model with -m)" : "";

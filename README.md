@@ -5,10 +5,11 @@ who can watch, interrupt and undo. Local-first (a small model on the laptop's NP
 
 An *ait* is a small island in a river: cut off, with the flow going around it. That's the sandbox.
 
-Status (2026-12-17): **the headless core and the plain CLI work** (`aits -p`); the TUI is next. See [DESIGN.md](DESIGN.md).
+Status (2026-12-17): **the core, the plain CLI (`aits -p`) and the TUI (`aits` on a terminal) work**; snapshots/undo are next. See [DESIGN.md](DESIGN.md).
 
 ```sh
 npm link                                             # once: puts `aits` on PATH
+aits -m haiku                                        # the TUI: Esc stop · c coach · o full output; images inline (Sixel or half-blocks)
 aits -p -m haiku "how many primes below 10^6?"       # progress on stderr, the answer on stdout
 aits -p -i . -o fixed --check "python3 test.py" "make the test pass"   # copy files in, keep what changed
 journalctl -b | aits -p "anything worrying here?"    # piped input lands in /work/stdin.txt

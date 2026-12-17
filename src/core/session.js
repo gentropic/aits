@@ -72,8 +72,12 @@ export class Session {
   /** Stop after the current model call or tool step. */
   interrupt() { this.interrupted = true; this.ac?.abort(); }
 
-  /** Ask the coach now (the person pressed c). */
-  async coach(reason = "the person asked for a hint") { return this.#coach(reason); }
+  /** Ask the coach (the person pressed c). While the loop runs it waits for a safe point (between steps), so it can
+   *  never land between a tool call and its result. */
+  async coach(reason = "the person asked for a hint") {
+    if (this.state.busy) { this.coachPending = reason; this.#emit({ type: "status", note: "coach queued for the next step", model: this.worker.name, step: this.state.step }); return null; }
+    return this.#coach(reason);
+  }
 
   /** Answer an approval.request. */
   approve(id, yes) { const p = this.pendingApprovals.get(id); if (p) { this.pendingApprovals.delete(id); p(!!yes); } }
@@ -83,9 +87,11 @@ export class Session {
   // ---------------------------------------------------------------- the loop
   async #loop() {
     this.state.busy = true; this.interrupted = false;
+    const first = this.state.step;   // the step budget is per message from the person
     try {
-      while (this.state.step < this.opts.maxSteps) {
+      while (this.state.step - first < this.opts.maxSteps) {
         if (this.interrupted) { this.#emit({ type: "interrupted" }); return this.#idle(); }
+        if (this.coachPending) { const why = this.coachPending; this.coachPending = null; await this.#coach(why); }
         const msgs = this.#view();
         this.ac = new AbortController();
         let r;
