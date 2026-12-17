@@ -100,6 +100,7 @@ async function probeTerminal() {
 }
 
 const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (write changes to disk, after asking) · /undo (take back the last turn)
+          /memory (what aits remembers about this project; the coach updates it when you quit)
           /exit (or /quit, /q, an empty line) · /help
 while it works: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits
 anything else you type is the next message to the model; ↑/↓ history, ←/→ Home/End, Ctrl-U/K/W, pastes keep their lines
@@ -216,6 +217,15 @@ export async function runTUI(o) {
     try { input.stop(); } catch { }
     if (o.out && runner && !folder) { const kept = await runner.copyOut(o.out); if (kept.length) out.write(dim(`wrote ${kept.length} file${kept.length === 1 ? "" : "s"} to ${o.out}: ${kept.join(", ")}\n`)); }
     const id = info?.id, turns = runner ? (await runner.state()).turns : 0;
+    if (runner && turns && code === 0) {   // the coach curates the project memory from this session
+      out.write(dim("updating the project memory ...") + "\r");
+      try {
+        const m = await runner.curateMemory();
+        out.write("\r\x1b[2K");
+        if (m.changes?.length) out.write(dim(`memory: ${m.changes.map((c) => `${c.op} ${c.file}${c.first ? ` (${c.first.replace(/^#+\s*/, "").slice(0, 50)})` : ""}`).join(", ")}  · /memory next time to see it\n`));
+        else if (m.note) out.write(dim(`memory: ${m.note}\n`));
+      } catch (e) { out.write("\r\x1b[2K" + dim(`memory: not updated (${e.message})\n`)); }
+    }
     await runner?.close().catch(() => {});
     if (turns) out.write(dim(`session saved · aits --resume ${id}  (or aits --continue in ${tilde(info.anchor)})\n`));
     process.exit(code);
@@ -298,6 +308,7 @@ export async function runTUI(o) {
     if (/^\/(exit|quit|q)$/i.test(msg)) break;
     if (/^\/(help|\?)$/i.test(msg)) { out.write(dim(HELP_TEXT) + "\n"); msg = null; continue; }
     if (/^\/undo$/i.test(msg)) { prefill = await undo(); msg = null; continue; }
+    if (/^\/memory$/i.test(msg)) { const idx = (await runner.memoryIndex()).trim(); screen.print(idx ? md(idx) : dim("  no project memory yet: it's written when a session ends (the coach curates it)")); msg = null; continue; }
     if (/^\/diff( all)?$/i.test(msg)) { folder ? showDiff(await runner.diff(), /all$/i.test(msg)) : screen.print(dim("  no folder mounted: /work is scratch")); msg = null; continue; }
     if (/^\/apply$/i.test(msg)) { if (folder) { const l = await runner.diff(); showDiff(l); await applyFlow(l); } else screen.print(dim("  no folder mounted")); msg = null; continue; }
     if (/^\/\S*$/.test(msg)) { out.write(yellow(`unknown command ${msg}; /help lists them`) + "\n"); msg = null; continue; }

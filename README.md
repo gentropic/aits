@@ -38,6 +38,13 @@ it started in; to resume from anywhere *and* move your shell there, add this to 
 function aitsr { $p = aits --pick @args; if ($p) { $id, $dir = $p -split "`t", 2; if ($dir) { Set-Location $dir }; aits --resume $id } }
 ```
 
+**Project instructions and memory.** aits reads `AGENTS.md` (the shared convention), else `CLAUDE.md`, from the project
+folder and every folder above it up to home, plus a personal `~/.config/aits/AGENTS.md`, into the system prompt. Each
+project also has a memory: notes under `~/.local/share/aits/memory/<project>/` (never in your repo), mounted at
+`/memory`, with its index in the system prompt. The agent may add a note when it learns something durable; when you
+quit (and after background runs) the coach curates them: adds what's worth keeping, merges, drops what turned out
+wrong, and prints what changed. `/memory` shows the index. Memory isn't rolled back by `/undo`.
+
 **The daemon (`aitsd`).** dust-sprites (the tray agent) starts it at login and restarts it if it stops; `aits --bg`
 starts it if needed. It keeps a sandbox warm, starts FastFlowLM when a local model is wanted (and keeps it warm), runs
 sessions that don't need a terminal, and keeps the ledger. Without it everything still runs in-process.

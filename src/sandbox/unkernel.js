@@ -10,8 +10,8 @@
 //   - a `py` run hands its file to the waiting Python, which runs it as __main__ (no imports to pay: ~2-3 s for a plot
 //     instead of ~20); `python3 file.py` alone on an sh line goes the same way.
 // Network closed (DNS refused too); prepare() opens it only to the Alpine mirror. Full outputs spill to /work/.out/N.
-import { createKernel, fetchDistro, directBackend, policyBackend, encodeSnapshot, decodeSnapshot, MemoryFs } from "unkernel";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { createKernel, fetchDistro, directBackend, policyBackend, encodeSnapshot, decodeSnapshot, MemoryFs, nodeFs } from "unkernel";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -25,7 +25,7 @@ export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreut
                          "py3-numpy", "py3-pillow", "git", "ripgrep", "sqlite", "graphviz", "tree", "nodejs",
                          "py3-matplotlib", "py3-pandas", "py3-scipy"];
 const PYD = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "pyd.py"));
-const LAYOUT = 2;   // bump when the snapshot's setup (not the packages or pyd) changes
+const LAYOUT = 3;   // bump when the snapshot's setup (not the packages or pyd) changes
 // the name carries everything that shapes the snapshot, so a change builds a new one and prepare() drops the old ones
 const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
 const MIRROR = "dl-cdn.alpinelinux.org";
@@ -74,7 +74,7 @@ export async function prepare({ name = BASE, extra = [], memoryMiB = 1024, force
     // /tmp becomes a plain directory (the session's /tmp is mounted there per call); /var/tmp points at it;
     // pyd's pipes live in /run/aits; matplotlib's cache outside home
     const setup = await root("umount /tmp 2>/dev/null; rm -rf /var/tmp && ln -s /tmp /var/tmp && " +
-      "mkdir -p /opt/aits /run/aits /var/cache/aits-mpl && cat > /opt/aits/pyd.py && " +
+      "mkdir -p /opt/aits /run/aits /var/cache/aits-mpl /memory && cat > /opt/aits/pyd.py && " +
       "mkfifo /run/aits/req /run/aits/done && chown -R user /run/aits /var/cache/aits-mpl && echo ok", PYD);
     if (!/ok/.test(setup.stdout)) throw new Error(`snapshot setup failed: ${setup.stderr}`);
     // the warm Python: started in the background, saved into the snapshot once its imports are done
@@ -114,10 +114,20 @@ const IMAGE = /\.(png|jpe?g|gif|svg)$/i;
 // `python3 file.py args`, optionally after one `cd dir &&` / `cd dir;`, and nothing else (no pipes, redirects, $...)
 const PY_LINE = /^\s*(?:cd\s+([^\s;&|<>`$]+)\s*(?:&&|;)\s*)?python3?\s+([^\s;&|<>`$]+\.py)((?:\s+[^\s;&|<>`$]+)*)\s*$/;
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+/** A host folder with the MemoryFs calls the box uses (readFile, writeFile, stat), for mounts like /memory. */
+function hostDir(dir) {
+  const real = (p) => join(dir, p);
+  return {
+    readFile: (p) => readFileSync(real(p)),
+    writeFile: (p, data) => { mkdirSync(dirname(real(p)), { recursive: true }); writeFileSync(real(p), data); },
+    stat: (p) => { try { const st = statSync(real(p)); return { type: st.isDirectory() ? "dir" : "file", size: st.size }; } catch { return undefined; } },
+  };
+}
 
 /** A session's sandbox. files: {path under /work: content}; commands: {name: fn} host commands; folder: a real directory
  *  shown as /work (read-only underneath, changes on top; overlay.js). Same interface as before machines became per-call. */
-export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands = {}, folder = null } = {}) {
+export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands = {}, folder = null, mounts = [] } = {}) {
+  // mounts: [{path, dir}] host folders mounted read-write in every call's machine (the project memory at /memory)
   const t0 = performance.now();
   const snap = await snapshot(name, memoryMiB);
   let fs = folder ? new OverlayFs(folder) : new MemoryFs();
@@ -143,6 +153,7 @@ export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands
     if (!vm) vm = await restore();
     try {
       await vm.mount("/work", fs); await vm.mount("/tmp", tmp); await vm.mount("/home/user", home);
+      for (const m of mounts) await vm.mount(m.path, nodeFs(m.dir));   // the mount points exist in the snapshot (/memory)
       for (const [cmd, fn] of Object.entries(commands)) await vm.addCommand(cmd, fn);
       return await job(vm);
     } finally { try { vm.stop(); } catch { } prewarm(); }
@@ -153,7 +164,8 @@ export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands
   const rel = (p) => { p = String(p ?? ""); return p.startsWith("/") ? p : `/work/${p}`; };
   const where = (p) => {   // which session file system a guest path lives on, and the path inside it
     const a = rel(p).replace(/\/+$/, "") || "/";
-    for (const [pre, f] of [["/work", () => fs], ["/tmp", () => tmp], ["/var/tmp", () => tmp], ["/home/user", () => home]])
+    for (const [pre, f] of [["/work", () => fs], ["/tmp", () => tmp], ["/var/tmp", () => tmp], ["/home/user", () => home],
+                            ...mounts.map((m) => [m.path, () => hostDir(m.dir)])])
       if (a === pre || a.startsWith(pre + "/")) return { f: f(), p: a.slice(pre.length) || "/" };
     return null;
   };

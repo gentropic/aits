@@ -169,4 +169,11 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   Q8_0 0.20 GB; deleted in the disk cleanup); Haiku as cloud eyes; FastFlowLM has no LFM3-VL and can't serve a second
   chat model beside the first, but its dev kit (MIT: engine sources, kernel designs, Q4NX converter) makes a port
   possible: the LFM3 decoder engine exists, the image encoder may reuse its Qwen-VL / MiniCPM-V / Gemma kernels.
+- AGENTS.md + project memory (2026-12-17; Arthur: AGENTS.md, and "manual memory is just pain"): instructions from
+  AGENTS.md / CLAUDE.md up the folder chain + ~/.config/aits/AGENTS.md; memory per project path in
+  ~/.local/share/aits/memory/, mounted read-write at /memory (a mount point built into the snapshot), MEMORY.md index
+  in the system prompt (refreshed on resume). Written by the agent when it wants, curated by the coach at quit / after
+  background runs (src/core/memory.js: one JSON plan of file writes/deletes + the new index). The curator must see the
+  instruction files: without them it guessed facts AGENTS.md stated and told sessions to "read AGENTS.md first".
+  Tested: a CSV quirk (semicolons, decimal commas) learned in one session, known to the next without reading the file.
 

@@ -46,7 +46,7 @@ export class Session {
     const s = new Session(opts);
     s.worker = resolveModel(opts.model || "lfm3");
     s.coachModel = opts.coach ? resolveModel(opts.coach) : null;
-    s.box = await openSandbox({ files: opts.restore ? {} : opts.files || {}, folder: opts.folder || null, kernel: opts.kernel || null, commands: s.#wrapCommands(opts.commands || {}) });
+    s.box = await openSandbox({ files: opts.restore ? {} : opts.files || {}, folder: opts.folder || null, mounts: opts.mounts || [], commands: s.#wrapCommands(opts.commands || {}) });
     if (opts.restore) await s.#restore(opts.restore);   // resuming: the transcript, the harness state and /work as they were
     s.#emit({ type: "ready", model: s.worker.name, coach: s.coachModel?.name || null, openMs: Math.round(s.box.openMs) });
     return s;
@@ -55,7 +55,8 @@ export class Session {
   constructor(opts) {
     this.opts = { maxSteps: 40, maxChecks: 5, keep: 2, ...opts };
     this.events = new Queue();
-    this.transcript = [{ role: "system", content: (opts.system || SYSTEM) + (opts.systemExtra ? `\n${opts.systemExtra}` : "") }];
+    this.baseSystem = opts.system || SYSTEM;
+    this.transcript = [{ role: "system", content: this.baseSystem + (opts.systemExtra ? `\n${opts.systemExtra}` : "") }];
     this.state = { task: "", step: 0, files: new Set(), checks: [], cost: 0, coachCost: 0, lastPrompt: 0, started: Date.now(),
                    runs: new Map(), coached: new Set(), busy: false, result: null,
                    maskBefore: 0, ledger: "", ledgerStep: 0, turns: 0 };

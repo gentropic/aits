@@ -4,12 +4,13 @@
 //
 // Events (on): the Session's, plus {type:"pending", summary} after a turn when the folder has unapplied changes, and
 // approval.request {kind:"cap"} when the day's paid spend passes the cap in an interactive session.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Session } from "./session.js";
 import { SessionStore } from "./store.js";
 import { changesOf, describe, apply } from "../sandbox/diff.js";
 import { readConfig, spentToday, addSpend, isPaid, CapError, money } from "./ledger.js";
+import { instructions, memoryDir, memoryPrompt, curate } from "./memory.js";
 
 const FOLDER_NOTE = "/work is the person's own project folder. Your changes stay in the sandbox until they review and apply them, so edit freely, but keep changes focused on the task.";
 const stripNote = (t) => String(t || "").replace(/\n\n\((Input files|The piped input).*$/s, "");
@@ -49,11 +50,32 @@ export class Runner {
     this.session = await Session.create({
       model: this.o.model, coach: this.o.coach || null, files: cp ? {} : this.o.files || {}, folder: this.folder,
       check: this.o.check, maxSteps: this.o.maxSteps || 40, logFile: this.o.log, interactive: this.o.interactive !== false,
-      kernel: this.env.kernel || null, restore: cp || undefined, systemExtra: this.folder ? FOLDER_NOTE : "",
+      restore: cp || undefined, systemExtra: this.#systemExtra(), mounts: [{ path: "/memory", dir: this.memDir }],
       gate: (model, role) => this.#gate(model, role), on: (ev) => this.#onEvent(ev),
     });
     this.workerSpent = this.session.state.cost; this.coachSpent = this.session.state.coachCost;
+    // a resumed session gets today's instructions and memory index (notes may have changed since it was saved)
+    if (cp && this.session.transcript[0]?.role === "system") this.session.transcript[0].content = this.session.baseSystem + "\n" + this.#systemExtra();
   }
+
+  /** The project folder (or, for scratch sessions, where it started): instructions and memory hang off it. */
+  get project() { return this.o.folder || this.o.anchor || process.cwd(); }
+  get memDir() { return this._memDir ??= memoryDir(this.project); }
+  #systemExtra() {
+    return [this.folder ? FOLDER_NOTE : "", instructions(this.project), memoryPrompt(this.memDir)].filter(Boolean).join("\n\n");
+  }
+
+  /** After a session: the coach (or a Claude worker) curates the project memory. Returns {changes, cost, note?}. */
+  async curateMemory() {
+    const model = this.session.coachModel || (this.session.worker.spec.provider === "anthropic" ? this.session.worker : null);
+    if (!model) return { changes: [], cost: 0, note: "no coach model to curate memory (set one with -c)" };
+    if (this.session.state.turns === 0) return { changes: [], cost: 0, note: "nothing happened this session" };
+    try { await this.#gate(model, "coach"); } catch (e) { return { changes: [], cost: 0, note: e.message }; }
+    const res = await curate(model, this.session.transcript, this.memDir, undefined, instructions(this.project));
+    if (res.cost) { addSpend(model.name, res.cost); this.coachSpent += res.cost; }
+    return res;
+  }
+  memoryIndex() { try { return readFileSync(join(this.memDir, "MEMORY.md"), "utf8"); } catch { return ""; } }
 
   on(fn) { this.listeners.push(fn); return () => { this.listeners = this.listeners.filter((l) => l !== fn); }; }
   #emit(ev) { for (const l of this.listeners) { try { l(ev); } catch { } } }

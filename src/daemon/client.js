@@ -93,5 +93,7 @@ export class RemoteRunner {
   apply(paths) { return this.#call("apply", paths); }
   async readFile(path) { const r = await this.#call("readFile", path); return Buffer.from(r.base64, "base64"); }
   copyOut(dir) { return this.#call("copyOut", dir); }
+  curateMemory() { return this.#call("curateMemory"); }
+  memoryIndex() { return this.#call("memoryIndex"); }
   async close() { await this.#call("close").catch(() => {}); this.conn.end(); }
 }

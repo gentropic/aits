@@ -19,7 +19,8 @@ const VERSION = codeVersion();
 const LOG = join(dataDir(), "aitsd.log");
 const log = (m) => { try { mkdirSync(dataDir(), { recursive: true }); appendFileSync(LOG, `${new Date().toISOString()} ${m}\n`); } catch { } };
 const FLM_IDLE_MS = 15 * 60_000;
-const RUNNER_METHODS = new Set(["send", "interrupt", "coach", "approve", "state", "recap", "undo", "diff", "pendingSummary", "apply", "readFile", "copyOut"]);
+const RUNNER_METHODS = new Set(["send", "interrupt", "coach", "approve", "state", "recap", "undo", "diff", "pendingSummary", "apply", "readFile", "copyOut",
+                                "curateMemory", "memoryIndex"]);
 
 const finished = new Map();   // sid -> {result, diff, pending} of background runs that already closed (for `wait`)
 const live = new Map();   // sid -> {runner, clients:Set<sock>, log:[], bg, result, waiters:[]}
@@ -115,6 +116,10 @@ async function runBackground(entry, task, notify) {
   for (const w of entry.waiters.splice(0)) w(entry.result);
   const r = entry.result || {};
   log(`background ${entry.runner.id} finished: ${r.reason}`);
+  try {   // a background run teaches the project's memory too
+    const m = await entry.runner.curateMemory();
+    if (m.changes?.length) log(`memory: ${m.changes.map((c) => `${c.op} ${c.file}`).join(", ")}`);
+  } catch (e) { log(`memory curation failed: ${e.message}`); }
   finished.set(entry.runner.id, { result: entry.result, diff: entry.diff, pending: pend });
   if (finished.size > 50) finished.delete(finished.keys().next().value);
   if (notify) {
