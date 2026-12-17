@@ -195,7 +195,7 @@ usage: aits [options] ["task"]                       on a terminal: the interact
   -h, --help
 
 TUI keys: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits.
-When it waits, type the next message; an empty line quits. Images: AITS_IMAGES=sixel|blocks|off (default: ask the terminal).
+When it waits, type the next message; /exit (or an empty line) quits, /help lists the keys. Images: AITS_IMAGES=sixel|blocks|off (default: ask the terminal).
 Prose wraps at AITS_WIDTH columns (default 100), however wide the terminal.
 
 Exit status: 0 done, 1 check still failing or out of steps, 2 error, 130 interrupted.

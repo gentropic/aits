@@ -96,6 +96,10 @@ async function probeTerminal() {
   return { images: env === "off" ? "off" : sixel ? "sixel" : "blocks", cellW: cell ? +cell[2] : 10, cellH: cell ? +cell[1] : 20 };
 }
 
+const HELP_TEXT = `commands: /exit (or /quit, /q, an empty line) · /help
+while it works: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits
+anything else you type is the next message to the model`;
+
 // ---------------------------------------------------------------- the session
 export async function runTUI(o) {
   const term = await probeTerminal();
@@ -218,6 +222,10 @@ export async function runTUI(o) {
   let msg = o.task, note = o.inputNote || "";   // the input-files note rides on the first message
   for (;;) {
     if (!msg) { st.phase = "idle"; screen.hide(); msg = await ask(); if (!msg) break; }
+    // a few commands; anything else starting with "/" is refused rather than sent, so a typo never reaches the model
+    if (/^\/(exit|quit|q)$/i.test(msg)) break;
+    if (/^\/(help|\?)$/i.test(msg)) { out.write(dim(HELP_TEXT) + "\n"); msg = null; continue; }
+    if (/^\/\S*$/.test(msg)) { out.write(yellow(`unknown command ${msg}; /help lists them`) + "\n"); msg = null; continue; }
     if (note) { msg += note; note = ""; }
     st.phase = "thinking"; st.interrupts = 0; screen.show(); keysOn();
     try { await s.send(msg); } finally { keysOff(); }
