@@ -109,4 +109,9 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   outside /work, and that also avoids 100 MB+ files and snapshots breaking across unkernel builds. Restoring edits
   the host-side MemoryFs **through a fresh mount**: editing it in place left the guest serving stale cached data and
   directory entries (a reverted file still read the new text, a deleted file stayed listed). Undo takes ~20 ms.
+- Your folder (2026-12-17): `src/sandbox/overlay.js` implements unkernel's 13-method Fs over `nodeFs(dir)` (read
+  only) + a MemoryFs: copy-up on first write, whiteouts for deletions, opaque directories when one is re-created over
+  a whiteout, a directory rename copies the tree up. The folder's size, mtime and sha256 are recorded per path on the
+  first change, so `apply` (src/sandbox/diff.js) skips anything edited on disk meanwhile. Checkpoints hold only the
+  upper layer. Diffs are Myers, unified, 3 lines of context. Removed directories are removed on apply only if empty.
 

@@ -12,7 +12,6 @@ import { resolveModel } from "../models/table.js";
 import { TOOLS, execTool } from "./tools.js";
 import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
 import { coachHint } from "./coach.js";
-import { manifestOf, restoreManifest } from "./store.js";
 
 const SYSTEM = `You work in a Linux sandbox (Alpine, cwd /work, bash, python3, jq and GNU tools, no network) through tools:
 run (execute a sh or py script), edit (replace an exact string in a file), write (create a file), done (finish).
@@ -38,7 +37,7 @@ export class Session {
     const s = new Session(opts);
     s.worker = resolveModel(opts.model || "lfm3");
     s.coachModel = opts.coach ? resolveModel(opts.coach) : null;
-    s.box = await openSandbox({ files: opts.restore ? {} : opts.files || {}, commands: s.#wrapCommands(opts.commands || {}) });
+    s.box = await openSandbox({ files: opts.restore ? {} : opts.files || {}, folder: opts.folder || null, commands: s.#wrapCommands(opts.commands || {}) });
     if (opts.restore) await s.#restore(opts.restore);   // resuming: the transcript, the harness state and /work as they were
     s.#emit({ type: "ready", model: s.worker.name, coach: s.coachModel?.name || null, openMs: Math.round(s.box.openMs) });
     return s;
@@ -47,7 +46,7 @@ export class Session {
   constructor(opts) {
     this.opts = { maxSteps: 40, maxChecks: 5, keep: 2, ...opts };
     this.events = new Queue();
-    this.transcript = [{ role: "system", content: opts.system || SYSTEM }];
+    this.transcript = [{ role: "system", content: (opts.system || SYSTEM) + (opts.systemExtra ? `\n${opts.systemExtra}` : "") }];
     this.state = { task: "", step: 0, files: new Set(), checks: [], cost: 0, coachCost: 0, lastPrompt: 0, started: Date.now(),
                    runs: new Map(), coached: new Set(), busy: false, result: null,
                    maskBefore: 0, ledger: "", ledgerStep: 0, turns: 0 };
@@ -93,7 +92,7 @@ export class Session {
     return { transcript: structuredClone(this.transcript),
              state: { task: st.task, step: st.step, turns: st.turns, files: [...st.files], checks: st.checks, cost: st.cost, coachCost: st.coachCost,
                       lastPrompt: st.lastPrompt, maskBefore: st.maskBefore, ledger: st.ledger, ledgerStep: st.ledgerStep },
-             manifest: manifestOf(this.box.fs) };
+             work: this.box.workState() };
   }
 
   /** Go back to a checkpoint (undo), or start from one (resume). Not while the loop runs. */
@@ -106,7 +105,7 @@ export class Session {
     this.transcript = structuredClone(cp.transcript);
     const st = cp.state;
     Object.assign(this.state, { ...st, files: new Set(st.files), runs: new Map(), coached: new Set(), result: null });
-    await this.box.replaceWork((fs) => restoreManifest(fs, cp.manifest));
+    await this.box.replaceWork(cp.work || { kind: "memory", manifest: cp.manifest });   // cp.manifest: sessions saved before overlays
   }
 
   // ---------------------------------------------------------------- the loop

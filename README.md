@@ -5,7 +5,7 @@ who can watch, interrupt and undo. Local-first (a small model on the laptop's NP
 
 An *ait* is a small island in a river: cut off, with the flow going around it. That's the sandbox.
 
-Status (2026-12-17): **the core, the plain CLI (`aits -p`), the TUI, saved sessions and undo work**; working on your real folder (read-only mount + diff approval) is next. See [DESIGN.md](DESIGN.md).
+Status (2026-12-17): **the core, the plain CLI (`aits -p`), the TUI, saved sessions, undo, and working on your real folder (read-only + diff approval) work**; the daemon is next. See [DESIGN.md](DESIGN.md).
 
 ```sh
 npm link                                             # once: puts `aits` on PATH
@@ -20,6 +20,12 @@ aits -p --json "..." | jq -c 'select(.type=="step.end")'               # every e
 Exit status: 0 done, 1 check still failing or out of steps, 2 error, 130 interrupted (Ctrl-C once stops after the
 current step, twice quits). The default worker is `lfm3` (FastFlowLM on the NPU, `flm serve lfm3:1.7b -c 131072`),
 coached by Haiku when an Anthropic key is set; `-m` / `AITS_MODEL` and `-c` / `AITS_COACH` change them. `aits -h` for the rest.
+
+**Your folder.** `aits` in a project folder shows it to the agent as `/work`, read-only underneath: every change stays
+in memory on top until you `/apply` it (all, or file by file; also offered when you quit, and kept in the session if
+you decline). `/diff` shows what would be written. A file you edited on disk meanwhile is a conflict and is skipped,
+never overwritten. `/undo` rolls back the sandbox, not what you already applied. In your home folder, a drive root,
+with `-i`, or with `--no-mount`, `/work` is a scratch folder instead.
 
 **Sessions** are saved under `~/.local/share/aits/` (`AITS_DATA` to move it): a checkpoint after every message,
 file contents stored once and shared, so they stay small. `/undo` in the TUI takes back the last turn, files and

@@ -1,5 +1,5 @@
 // Sessions on disk: ~/.local/share/aits/sessions/<id>/ (or $AITS_DATA/sessions/<id>/)
-//   meta.json          id, title, anchor (the folder it belongs to), model, coach, check, dates, turns, cost
+//   meta.json          id, title, anchor (the folder it belongs to), folder (mounted as /work, or null), model, ..., turns, cost
 //   turn-NNN.json      a checkpoint after each message from the person: transcript, harness state, /work manifest
 //   lock               pid of the process that has it open
 // File contents live once in ~/.local/share/aits/blobs/<sha256> and are shared by every turn and session, so a
@@ -68,12 +68,12 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 export class SessionStore {
   constructor(dir, meta) { this.dir = dir; this.meta = meta; }
 
-  static create({ anchor, model, coach, check }) {
+  static create({ anchor, folder, model, coach, check }) {
     const d = new Date(), stamp = d.toISOString().slice(2, 19).replace(/[-:]/g, "").replace("T", "-");
     const id = `${stamp}-${randomBytes(2).toString("hex")}`;
     const dir = join(sessionsDir(), id);
     mkdirSync(dir, { recursive: true });
-    const s = new SessionStore(dir, { id, title: "", anchor: anchor || null, model, coach: coach || null, check: check || null,
+    const s = new SessionStore(dir, { id, title: "", anchor: anchor || null, folder: folder || null, model, coach: coach || null, check: check || null,
                                       created: d.toISOString(), updated: d.toISOString(), turns: 0, cost: 0 });
     s.saveMeta();
     return s;
@@ -98,8 +98,9 @@ export class SessionStore {
   saveMeta() { writeJSON(join(this.dir, "meta.json"), this.meta); }
 
   /** Save a checkpoint as turn n (after the person's n-th message). */
-  checkpoint(n, { transcript, state, manifest }) {
-    writeJSON(join(this.dir, `turn-${pad(n)}.json`), { n, at: new Date().toISOString(), transcript, state, manifest });
+  checkpoint(n, cp) {
+    const { transcript, state } = cp;
+    writeJSON(join(this.dir, `turn-${pad(n)}.json`), { n, at: new Date().toISOString(), ...cp });   // transcript, state, work
     for (const f of readdirSync(this.dir)) {   // a new turn after an undo replaces the undone ones
       const m = f.match(/^turn-(\d+)\.json$/);
       if (m && +m[1] > n) rmSync(join(this.dir, f), { force: true });

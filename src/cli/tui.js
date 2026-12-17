@@ -11,6 +11,10 @@ import { keyFor } from "../models/table.js";
 import { decodePNG, fit, toSixel, toHalfBlocks } from "./image.js";
 import { SessionStore } from "../core/store.js";
 import { tilde, ago } from "./picker.js";
+import { changesOf, describe, apply } from "../sandbox/diff.js";
+import { homedir } from "node:os";
+import { resolve, parse } from "node:path";
+import { existsSync } from "node:fs";
 
 const out = process.stdout;
 const NO_COLOR = !!process.env.NO_COLOR;
@@ -98,9 +102,11 @@ async function probeTerminal() {
   return { images: env === "off" ? "off" : sixel ? "sixel" : "blocks", cellW: cell ? +cell[2] : 10, cellH: cell ? +cell[1] : 20 };
 }
 
-const HELP_TEXT = `commands: /undo (take back the last turn: files and conversation) · /exit (or /quit, /q, an empty line) · /help
+const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (write changes to disk, after asking) · /undo (take back the last turn)
+          /exit (or /quit, /q, an empty line) · /help
 while it works: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits
 anything else you type is the next message to the model
+your folder is /work, read-only underneath: nothing reaches the disk until you /apply (also offered at /exit)
 sessions are saved: aits --continue (latest in this folder), aits --resume [words] (any, from anywhere)`;
 
 // ---------------------------------------------------------------- the session
@@ -226,12 +232,20 @@ export async function runTUI(o) {
   }
 
   // the session on disk: new, anchored to this folder, or the one being resumed (locked to this process either way)
+  // the folder shown as /work: this one (read-only underneath, changes in memory until /apply), except with -i files,
+  // --no-mount, or in the home folder or a drive root (too big to be a project; a scratch /work then)
+  const here = process.cwd(), isHome = resolve(here) === resolve(homedir()), isRoot = parse(resolve(here)).root === resolve(here);
+  let folder = resumed ? resumed.folder || null : (o.noMount || Object.keys(o.files || {}).length || isHome || isRoot ? null : here);
+  if (!resumed && !folder && !o.noMount && !Object.keys(o.files || {}).length) screen.print(dim(`  /work is a scratch folder (${isHome ? "home" : "a drive root"} isn't mounted; cd into a project first)`));
+  if (folder && !existsSync(folder)) { screen.print(red(`the session's folder ${folder} is gone`)); process.exit(1); }
   if (resumed) store = SessionStore.open(resumed.id);
-  else store = SessionStore.create({ anchor: process.cwd(), model: o.model, coach, check: o.check });
+  else store = SessionStore.create({ anchor: here, folder, model: o.model, coach, check: o.check });
   store.lock();
   const cp = resumed ? store.load() : null;
-  s = await Session.create({ model: o.model, coach, files: o.files, check: o.check ?? resumed?.check ?? undefined, maxSteps: o.maxSteps,
-                             logFile: o.log, interactive: true, on: onEvent, restore: cp || undefined });
+  s = await Session.create({ model: o.model, coach, files: o.files, folder, check: o.check ?? resumed?.check ?? undefined, maxSteps: o.maxSteps,
+                             logFile: o.log, interactive: true, on: onEvent, restore: cp || undefined,
+                             systemExtra: folder ? "/work is the person's own project folder. Your changes stay in the sandbox until they review and apply them, so edit freely, but keep changes focused on the task." : "" });
+  if (folder) screen.print(dim(`  /work = ${tilde(folder)} (read-only underneath; /diff to see changes, /apply to write them)`));
   if (!resumed) store.checkpoint(0, s.checkpoint());
   else recap(cp);
 
@@ -245,6 +259,53 @@ export async function runTUI(o) {
     if (lastSaid) screen.print(dim("it:  ") + md(wrap(lastSaid.content, proseW() - 5)).split("\n").slice(0, 6).join("\n"));
   }
 
+  const pending = () => (folder ? changesOf(s.box.fs) : []);
+  function summary(list) {
+    const counts = {};
+    for (const c of list) counts[c.kind] = (counts[c.kind] || 0) + 1;
+    return Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ");
+  }
+  function showDiff(list, full = false) {
+    if (!list.length) { screen.print(dim("  no changes: the sandbox matches your folder")); return; }
+    for (const c of list) {
+      const d = describe(c);
+      const mark = { added: green("+"), modified: yellow("~"), deleted: red("-"), dir: green("+"), rmdir: red("-"), symlink: yellow("~") }[c.kind] || "?";
+      screen.print(`${mark} ${bold(c.path.slice(1))}` + dim(` ${c.kind}${d.added || d.removed ? ` +${d.added} -${d.removed}` : ""}`) + (c.conflict ? red(`  conflict: ${c.conflict}`) : ""));
+      if (c.kind === "added" || c.kind === "modified" || c.kind === "deleted") {
+        const body = d.text.split("\n").slice(2);   // the ---/+++ header repeats the path
+        const shown = full ? body : body.slice(0, 40);
+        screen.print(shown.map((l) => "  " + (l[0] === "+" ? green(l) : l[0] === "-" ? red(l) : l.startsWith("@@") ? cyan(l) : dim(l))).join("\n")
+          + (body.length > shown.length ? "\n  " + dim(`[+${body.length - shown.length} lines; /diff all shows everything]`) : ""));
+      }
+    }
+  }
+  const question = (q) => new Promise((done) => {
+    const rl = readline.createInterface({ input: process.stdin, output: out, terminal: true });
+    rl.on("SIGINT", () => { rl.close(); done(""); });
+    rl.question(q, (a) => { rl.close(); done(a.trim().toLowerCase()); });
+  });
+  async function applyFlow(list) {
+    const ok = list.filter((c) => !c.conflict), bad = list.filter((c) => c.conflict);
+    if (!ok.length) { screen.print(bad.length ? red(`  nothing to apply: ${bad.length} conflict(s)`) : dim("  nothing to apply")); return; }
+    const a = await question(`apply ${ok.length} change${ok.length === 1 ? "" : "s"} (${summary(ok)}) to ${tilde(folder)}? ${bold("y")}es all · ${bold("s")}elect · ${bold("n")}o: `);
+    let chosen = [];
+    if (a === "y" || a === "yes") chosen = ok;
+    else if (a === "s") {
+      for (const c of ok) {
+        const r = await question(`  ${c.kind} ${c.path.slice(1)}? y/n/q: `);
+        if (r === "q") break;
+        if (r === "y") chosen.push(c);
+      }
+    }
+    if (!chosen.length) { screen.print(dim("  nothing written")); return; }
+    const res = apply(s.box.fs, chosen);
+    screen.print(green(`  wrote ${res.applied.length} change${res.applied.length === 1 ? "" : "s"} to ${tilde(folder)}`)
+      + (res.skipped.length ? "\n" + res.skipped.map((x) => red(`  skipped ${x.path.slice(1)}: ${x.why}`)).join("\n") : ""));
+    if (bad.length) screen.print(red(`  not applied (conflicts): ${bad.map((c) => c.path.slice(1)).join(", ")}`));
+    store.meta.appliedTurn = s.state.turns; store.saveMeta();
+    store.checkpoint(s.state.turns, s.checkpoint());   // the new bases (conflict checks) belong in the checkpoint
+  }
+
   async function undo() {
     const n = s.state.turns;
     if (!n) { screen.print(dim("  nothing to undo")); return ""; }
@@ -255,6 +316,7 @@ export async function runTUI(o) {
     store.truncate(n - 1);
     st.step = s.state.step; st.cost = s.state.cost + s.state.coachCost;
     screen.print(yellow(`  undid turn ${n}`) + dim(" (files and conversation); your message is back in the prompt"));
+    if (store.meta.appliedTurn >= n) screen.print(yellow("  note: changes you already applied stay on disk; undo only rolls back the sandbox"));
     return String(said).replace(/\n\n\((Input files|The piped input).*$/s, "");
   }
 
@@ -265,12 +327,19 @@ export async function runTUI(o) {
     if (/^\/(exit|quit|q)$/i.test(msg)) break;
     if (/^\/(help|\?)$/i.test(msg)) { out.write(dim(HELP_TEXT) + "\n"); msg = null; continue; }
     if (/^\/undo$/i.test(msg)) { prefill = await undo(); msg = null; continue; }
+    if (/^\/diff( all)?$/i.test(msg)) { folder ? showDiff(pending(), /all$/i.test(msg)) : screen.print(dim("  no folder mounted: /work is scratch")); msg = null; continue; }
+    if (/^\/apply$/i.test(msg)) { if (folder) { const l = pending(); showDiff(l); await applyFlow(l); } else screen.print(dim("  no folder mounted")); msg = null; continue; }
     if (/^\/\S*$/.test(msg)) { out.write(yellow(`unknown command ${msg}; /help lists them`) + "\n"); msg = null; continue; }
     if (note) { msg += note; note = ""; }
     st.phase = "thinking"; st.interrupts = 0; screen.show(); keysOn();
     try { await s.send(msg); } finally { keysOff(); }
     store.checkpoint(s.state.turns, s.checkpoint());
+    if (folder) { const l = pending(); if (l.length) screen.print(dim(`  in the sandbox, not on disk: ${summary(l)} · /diff to see · /apply to write`)); }
     msg = null;
+  }
+  if (folder) {   // leaving with changes that never reached the disk: offer them once; declined ones stay in the session
+    const l = pending();
+    if (l.length) { screen.print(yellow(`${l.length} change${l.length === 1 ? "" : "s"} not applied yet (${summary(l)})`)); await applyFlow(l); }
   }
   await quit(0);
 }

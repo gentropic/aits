@@ -28,13 +28,14 @@ try {
       resume: { type: "boolean", short: "r" },
       list: { type: "boolean" },
       pick: { type: "boolean" },
+      "no-mount": { type: "boolean" },
     },
   });
   if (values.help) { console.log(HELP); process.exit(0); }
   const maxSteps = values["max-steps"] ? Number(values["max-steps"]) : 40;
   if (!Number.isInteger(maxSteps) || maxSteps < 1) throw usage("--max-steps wants a positive whole number");
   o = {
-    plain: !!values.plain, modelGiven: !!values.model,
+    plain: !!values.plain, modelGiven: !!values.model, noMount: !!values["no-mount"],
     cont: !!values.continue, resume: !!values.resume, list: !!values.list, pickOnly: !!values.pick,
     task: positionals.join(" ").trim() || null,
     model: values.model || process.env.AITS_MODEL || "lfm3",

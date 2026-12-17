@@ -6,6 +6,8 @@ import { createKernel, fetchDistro, directBackend, policyBackend, encodeSnapshot
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { OverlayFs } from "./overlay.js";
+import { manifestOf, restoreManifest } from "../core/store.js";
 import { randomBytes } from "node:crypto";
 
 export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreutils", "findutils", "diffutils", "patch", "less", "file"];
@@ -57,8 +59,9 @@ export function clip(text, spillPath) {
   return `${text.slice(0, HEAD)}\n... [${text.length} chars, ${lines} lines in all; full output in ${spillPath}] ...\n${text.slice(-TAIL)}`;
 }
 
-/** Restore a sandbox from the snapshot. files: {relative path under /work: content}; commands: {name: fn} host commands. */
-export async function open({ name = "base", memoryMiB = 1024, files = {}, commands = {} } = {}) {
+/** Restore a sandbox from the snapshot. files: {relative path under /work: content}; commands: {name: fn} host commands.
+ *  folder: a real directory to show as /work (read-only underneath, changes in memory on top; see overlay.js). */
+export async function open({ name = "base", memoryMiB = 1024, files = {}, commands = {}, folder = null } = {}) {
   const snap = decodeSnapshot(readFileSync(await prepare({ name, memoryMiB })));
   const t0 = performance.now();
   const vm = await createKernel({ distro: await getDistro(), net, memoryMiB, restore: snap });
@@ -72,7 +75,7 @@ export async function open({ name = "base", memoryMiB = 1024, files = {}, comman
     else if (type === "rename") { changed.set(path, "removed"); changed.set(to, "file"); }
     else if (type === "create" || type === "write" || type === "truncate") changed.set(path, "file");
   });
-  fs = new MemoryFs();
+  fs = folder ? new OverlayFs(folder) : new MemoryFs();
   for (const [p, c] of Object.entries(files)) fs.writeFile(p.startsWith("/") ? p : `/${p}`, c);
   watch(fs);
   mount = await vm.mount("/work", fs);
@@ -82,11 +85,19 @@ export async function open({ name = "base", memoryMiB = 1024, files = {}, comman
   const box = {
     vm, openMs: performance.now() - t0,
     get fs() { return fs; },
-    /** Unmount /work and mount a fresh MemoryFs filled by fill(newFs); the .out spills carry over. Not while a command runs. */
-    async replaceWork(fill) {
-      const next = new MemoryFs();
-      if (fs.stat("/.out")) for (const n of fs.list("/.out")) next.writeFile(`/.out/${n}`, fs.readFile(`/.out/${n}`));
-      fill(next);
+    folder,
+    /** /work as data for a checkpoint: the whole tree (scratch), or only the in-memory layer over the folder. */
+    workState() {
+      if (!folder) return { kind: "memory", manifest: manifestOf(fs) };
+      return { kind: "overlay", folder, manifest: manifestOf(fs.upper), ...fs.serialize() };
+    },
+    /** Unmount /work and mount a fresh one from a workState(); the .out spills carry over. Not while a command runs. */
+    async replaceWork(work) {
+      const upper = new MemoryFs();
+      restoreManifest(upper, work.manifest);
+      const next = work.kind === "overlay" ? new OverlayFs(folder || work.folder, { ...work, upper }) : upper;
+      const spillsFrom = fs.upper || fs;
+      if (spillsFrom.stat("/.out")) for (const n of spillsFrom.list("/.out")) (next.upper || next).writeFile(`/.out/${n}`, spillsFrom.readFile(`/.out/${n}`));
       await mount.unmount();
       fs = next; changed.clear(); watch(fs);
       mount = await vm.mount("/work", fs);

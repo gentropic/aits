@@ -184,6 +184,7 @@ usage: aits [options] ["task"]                       on a terminal: the interact
                        openrouter:<id>, openai:<url>#<id>
   -c, --coach NAME     coach model, or "none" (default: haiku if an Anthropic key is set and the worker isn't Claude)
   -i, --in PATH        copy a file or directory into /work (repeatable; "." = the current directory's contents)
+      --no-mount       TUI: a scratch /work instead of this folder (the default mounts it read-only, changes via /apply)
   -o, --out DIR        copy the files the agent created or changed into DIR afterwards
       --check CMD      run CMD in /work when the agent says it's done; it isn't done until CMD exits 0
       --max-steps N    stop after N tool steps (default 40)

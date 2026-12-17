@@ -18,7 +18,7 @@ let typed = 0, timer = null, quietUntil = 0;   // readline redraws the prompt wh
 process.stdout.write = (chunk, ...rest) => {
   const s = String(chunk);
   // the prompt itself (not the echo of a typed line); a redraw (prefill after /undo) restarts the wait, so each prompt gets one entry
-  if (/› (\x1b\[0m)?$/.test(s) && typed < script.length) {
+  if (/(› |: )(\x1b\[0m)?$/.test(s) && typed < script.length) {   // the › prompt, or a question ("...? y/n: ")
     clearTimeout(timer);
     timer = setTimeout(() => { const next = script[typed++]; write(`[drive] typing: ${JSON.stringify(next)}\n`); quietUntil = Date.now() + 500; stdin.write("\x15" + next + "\r"); }, Math.max(300, quietUntil - Date.now() + 300));
   }
