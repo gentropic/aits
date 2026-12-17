@@ -1,5 +1,6 @@
 // Models aits knows by short name: provider, endpoint, prices (USD per 1M tokens) and the context budget
-// (window = hard limit; soft = where cost or speed turns bad, which masking tries to stay under).
+// (window = hard limit; soft = where cost or speed turns bad, which masking tries to stay under; maxTokens = the reply cap:
+// lfm3 can ramble thousands of tokens of planning as plain text, ~5 min at 32 tok/s on the NPU, so it gets 2048).
 // Keys: env var, else ~/.config/aits/keys/<provider>.key. Any other model: "openrouter:<id>" or "openai:<url>#<id>".
 import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -11,8 +12,8 @@ const OR = "https://openrouter.ai/api/v1/chat/completions";
 export const MODELS = {
   // FastFlowLM on the laptop NPU: start it with `flm serve lfm3:1.7b -c 131072` (port from `flm port`, or AITS_FLM_URL)
   lfm3: { provider: "local", model: "lfm3:1.7b", endpoint: () => process.env.AITS_FLM_URL || "http://127.0.0.1:52625/v1/chat/completions",
-          window: 131_072, soft: 30_000, body: { reasoning_effort: "none", think: false }, price: { in: 0, out: 0 } },
-  "lfm3-or": { provider: "openrouter", model: "liquid/lfm-3-1.7b:free", endpoint: () => OR, window: 131_072, soft: 30_000, price: { in: 0, out: 0 } },
+          window: 131_072, soft: 30_000, maxTokens: 2048, body: { reasoning_effort: "none", think: false }, price: { in: 0, out: 0 } },
+  "lfm3-or": { provider: "openrouter", model: "liquid/lfm-3-1.7b:free", endpoint: () => OR, window: 131_072, soft: 30_000, maxTokens: 2048, price: { in: 0, out: 0 } },
   haiku: { provider: "anthropic", model: "claude-haiku-5-5", window: 1_000_000, soft: 90_000,
            price: { in: 0.10, out: 0.50, read: 0.01, write: 0.125, longIn: 0.50, longOut: 2.50, longAt: 100_000 } },
   sonnet: { provider: "anthropic", model: "claude-sonnet-5-5", window: 1_000_000, soft: 200_000, price: { in: 2, out: 10, read: 0.10, write: 2.50 } },
@@ -35,7 +36,7 @@ export function resolveModel(name) {
   const key = keyFor(spec.provider);
   if (spec.provider !== "local" && !key) throw new Error(`no API key for ${spec.provider}: set ${ENVS[spec.provider]} or write ~/.config/aits/keys/${spec.provider}.key`);
   const chat = spec.provider === "anthropic"
-    ? (messages, tools, o = {}) => chatAnthropic({ key, model: spec.model, messages, tools, price: spec.price, ...o })
-    : (messages, tools, o = {}) => chatOpenAI({ endpoint: spec.endpoint(), key, model: spec.model, messages, tools, body: spec.body, price: spec.price, ...o });
+    ? (messages, tools, o = {}) => chatAnthropic({ key, model: spec.model, messages, tools, price: spec.price, ...(spec.maxTokens ? { maxTokens: spec.maxTokens } : {}), ...o })
+    : (messages, tools, o = {}) => chatOpenAI({ endpoint: spec.endpoint(), key, model: spec.model, messages, tools, body: spec.body, price: spec.price, ...(spec.maxTokens ? { maxTokens: spec.maxTokens } : {}), ...o });
   return { name, spec, chat };
 }

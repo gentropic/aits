@@ -42,7 +42,9 @@ export async function chatOpenAI({ endpoint, key, model, messages, tools, maxTok
                ms: performance.now() - t };
     } catch (e) {
       if (e.name === "AbortError") throw e;
-      const retry = e.retry || e.name === "TimeoutError" || e.code === "ECONNRESET" || e.code === "ECONNREFUSED";
+      // a refused connection to this machine means the local server isn't running: say so now instead of backing off for minutes
+      const local = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(endpoint);
+      const retry = e.retry || e.name === "TimeoutError" || e.code === "ECONNRESET" || (e.code === "ECONNREFUSED" && !local);
       if (!retry || attempt >= 6) throw e;
       const wait = Math.max((e.after || 0) * 1000, Math.min(60_000, 3000 * 2 ** attempt)) * (0.75 + Math.random() * 0.5);
       await new Promise((r) => setTimeout(r, wait));

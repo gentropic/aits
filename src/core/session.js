@@ -49,6 +49,7 @@ export class Session {
     this.state = { task: "", step: 0, files: new Set(), checks: [], cost: 0, coachCost: 0, lastPrompt: 0, started: Date.now(),
                    runs: new Map(), coached: new Set(), busy: false, result: null };
     this.pendingApprovals = new Map();
+    if (opts.on) this.on(opts.on);   // a listener from the start, so it sees "ready" too
   }
 
   on(listener) { this.events.listeners.push(listener); return this; }
@@ -98,6 +99,12 @@ export class Session {
         this.transcript.push({ role: "assistant", content: r.msg.content || "", ...(r.msg.tool_calls ? { tool_calls: r.msg.tool_calls } : {}),
                                ...(r.msg._raw ? { _raw: r.msg._raw } : {}), reasoning: r.msg.reasoning || undefined });
         this.#status(r);
+        if (!r.msg.tool_calls && /^(length|max_tokens)$/.test(r.finish || "")) {
+          // cut off mid-ramble: not an answer. Say so and let it act (a small model will otherwise plan forever)
+          this.transcript.push({ role: "user", content: "[aits] Your reply was cut off at the length limit before you called a tool. Keep planning to a few lines; act with a tool call now." });
+          this.#emit({ type: "status", note: "reply cut at the token limit", model: this.worker.name, step: this.state.step });
+          continue;
+        }
         if (!r.msg.tool_calls) {
           // a plain reply: headless sessions take it as the answer; interactive ones wait for the person
           if (this.opts.interactive) return this.#idle();

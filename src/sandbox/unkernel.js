@@ -65,6 +65,14 @@ export async function open({ name = "base", memoryMiB = 1024, files = {}, comman
   const fs = new MemoryFs();
   for (const [p, c] of Object.entries(files)) fs.writeFile(p.startsWith("/") ? p : `/${p}`, c);
   await vm.mount("/work", fs);
+  // what the guest changed under /work (paths relative to /work), for front ends that copy results out
+  const changed = new Map();   // path -> "file" | "removed"
+  fs.onChange(({ type, path, to }) => {
+    if (path.startsWith("/.out")) return;
+    if (type === "remove") changed.set(path, "removed");
+    else if (type === "rename") { changed.set(path, "removed"); changed.set(to, "file"); }
+    else if (type === "create" || type === "write" || type === "truncate") changed.set(path, "file");
+  });
   for (const [cmd, fn] of Object.entries(commands)) await vm.addCommand(cmd, fn);
   let spills = 0, mark = 0;
 
@@ -98,6 +106,16 @@ export async function open({ name = "base", memoryMiB = 1024, files = {}, comman
       const r = await sh(vm, `touch /tmp/.aits-mark-${mark + 1}; [ -e /tmp/.aits-mark-${mark} ] && find /work -path /work/.out -prune -o -type f \\( -name '*.png' -o -name '*.jpg' -o -name '*.jpeg' -o -name '*.gif' -o -name '*.svg' \\) -newer /tmp/.aits-mark-${mark} -print`);
       mark++;
       return r.stdout.split("\n").filter(Boolean);
+    },
+    /** Files the guest created, changed or removed under /work: [{path (relative), state: "file"|"removed"}]. */
+    changes() {
+      const out = [];
+      for (const p of changed.keys()) {
+        const type = fs.stat(p)?.type;
+        if (type === "file") out.push({ path: p.slice(1), state: "file" });
+        else if (!type && changed.get(p) === "removed") out.push({ path: p.slice(1), state: "removed" });
+      }
+      return out.sort((x, y) => x.path.localeCompare(y.path));
     },
     async close() { try { await vm.exec("/sbin/poweroff", [], { user: "root" }); } catch { } try { vm.stop?.(); } catch { } },
   };

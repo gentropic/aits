@@ -90,3 +90,9 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
 - Cost reference (OpenRouter, per 1M tokens, 2026-12-16): Haiku 5.5 $0.10 in / $0.50 out / $0.01 cached;
   lfm3 1.7B $0.08 / $0.20 / $0.02 (free tier: 20 req/min, 1000/day on this account). In agent loops (mostly cached
   input) Haiku costs about the same as lfm3; the local model's value is free, offline and private.
+- `aits -p` on the NPU (2026-12-17): lfm3 fixed the smoke bug but took 353 s, nearly all of it one ~9K-token
+  plain-text planning ramble with no tool call (`think:false` doesn't stop it thinking out loud). Replies are now
+  capped at 2048 tokens for lfm3, and a cut-off reply gets a one-line "act now" nudge. FLM reported only 566 of
+  9419 prompt tokens cached on the next call, so the prefix cache missed: worth checking which part of the view
+  changes between calls.
+

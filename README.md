@@ -5,7 +5,20 @@ who can watch, interrupt and undo. Local-first (a small model on the laptop's NP
 
 An *ait* is a small island in a river: cut off, with the flow going around it. That's the sandbox.
 
-Status (2026-12-16): **step 1 of the build, the headless core, works.** See [DESIGN.md](DESIGN.md).
+Status (2026-12-17): **the headless core and the plain CLI work** (`aits -p`); the TUI is next. See [DESIGN.md](DESIGN.md).
+
+```sh
+npm link                                             # once: puts `aits` on PATH
+aits -p -m haiku "how many primes below 10^6?"       # progress on stderr, the answer on stdout
+aits -p -i . -o fixed --check "python3 test.py" "make the test pass"   # copy files in, keep what changed
+journalctl -b | aits -p "anything worrying here?"    # piped input lands in /work/stdin.txt
+aits -p --json "..." | jq -c 'select(.type=="step.end")'               # every event as JSONL, for programs
+```
+Exit status: 0 done, 1 check still failing or out of steps, 2 error, 130 interrupted (Ctrl-C once stops after the
+current step, twice quits). The default worker is `lfm3` (FastFlowLM on the NPU, `flm serve lfm3:1.7b -c 131072`),
+coached by Haiku when an Anthropic key is set; `-m` / `AITS_MODEL` and `-c` / `AITS_COACH` change them. `aits -h` for the rest.
+
+The library underneath:
 
 ```js
 import { ensureJSPI, Session } from "./src/index.js";

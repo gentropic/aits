@@ -5,9 +5,17 @@
   "type": "module",
   "private": true,
   "main": "src/index.js",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
     "unkernel": "^0.3.0-261202-b033dc7"
+  },
+  "bin": {
+    "aits": "bin/aits.js"
+  },
+  "scripts": {
+    "smoke": "node bench/smoke.js"
   }
 }
