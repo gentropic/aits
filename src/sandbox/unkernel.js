@@ -1,35 +1,43 @@
-// The sandbox: unkernel (Linux in wasm), Alpine + python3, jq and GNU tools, snapshotted once and restored per session.
-// Network closed by default (DNS refused too); prepare() opens it only to the Alpine mirror, to install packages.
-// /work is a host-side MemoryFs; full tool outputs are spilled to /work/.out/N.
-// Adapted from the unharness lab's sandbox.mjs (agents/lab/bench/unkernel), which hardened it over 8 rounds.
+// The sandbox: unkernel (Linux in wasm), Alpine with Python and the usual tools. A FRESH MACHINE FOR EVERY CALL.
+//
+// The snapshot is built once (prepare): packages installed, then a Python (pyd.py) started with numpy, pandas, scipy,
+// matplotlib and Pillow imported and waiting, and the machine saved *with that process in it*. Every run, read and write
+// restores a new machine from it (~150 ms), mounts the session's three host-side file systems, does the one thing, and
+// is thrown away. So between calls:
+//   - files persist everywhere the agent can write: /work (the person's folder through an overlay, or scratch), /tmp and
+//     /home/user (host-side MemoryFs per session; /var/tmp is a link to /tmp). All three are checkpointed.
+//   - nothing else does: no processes, no shell state. The working directory is remembered between sh calls.
+//   - a `py` run hands its file to the waiting Python, which runs it as __main__ (no imports to pay: ~2-3 s for a plot
+//     instead of ~20); `python3 file.py` alone on an sh line goes the same way.
+// Network closed (DNS refused too); prepare() opens it only to the Alpine mirror. Full outputs spill to /work/.out/N.
 import { createKernel, fetchDistro, directBackend, policyBackend, encodeSnapshot, decodeSnapshot, MemoryFs } from "unkernel";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { OverlayFs } from "./overlay.js";
 import { manifestOf, restoreManifest } from "../core/store.js";
-import { randomBytes, createHash } from "node:crypto";
+import { cacheDir } from "./paths.js";
+export { cacheDir };
 
-// numpy + Pillow (from Alpine's community repo): images and arrays without hand-written PNG bytes. Measured
-// 2026-12-17: snapshot 112 -> 178 MB, open 190 -> 270 ms, `import PIL` ~2.7 s, `import numpy` ~3.1 s in the guest.
-// git, ripgrep, sqlite, graphviz, tree, nodejs: measured 2026-12-17 at 0.03-0.3 s a run (node 1.3 s), so cheap to carry.
-// matplotlib, pandas, scipy (Arthur, 2026-12-17: "if it's slow to import, that's fine"): ~18 / 10 / 20 s a run.
+// numpy + Pillow, then git/ripgrep/sqlite/graphviz/tree/node, then matplotlib/pandas/scipy (all measured 2026-12-17)
 export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreutils", "findutils", "diffutils", "patch", "less", "file",
                          "py3-numpy", "py3-pillow", "git", "ripgrep", "sqlite", "graphviz", "tree", "nodejs",
                          "py3-matplotlib", "py3-pandas", "py3-scipy"];
-// the snapshot's name carries the package list, so changing it builds a new one (and prepare() drops the old ones)
-const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).digest("hex").slice(0, 8)}`;
+const PYD = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "pyd.py"));
+const LAYOUT = 2;   // bump when the snapshot's setup (not the packages or pyd) changes
+// the name carries everything that shapes the snapshot, so a change builds a new one and prepare() drops the old ones
+const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
 const MIRROR = "dl-cdn.alpinelinux.org";
 const ENV = { PYTHONPATH: "/work", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user",
-              MPLBACKEND: "Agg" };   // matplotlib writes files only; plt.show() can't go looking for a display
-const SAFE = "PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH; ";
-const sh = (vm, script, args = [], opts = {}) => vm.exec("/bin/sh", ["-c", SAFE + script, "sh", ...args], opts);
+              MPLBACKEND: "Agg",                    // matplotlib writes files only; plt.show() can't look for a display
+              MPLCONFIGDIR: "/var/cache/aits-mpl",  // its font cache, built into the snapshot (home is a mount, empty at first)
+              OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", PATH: "/usr/sbin:/usr/bin:/sbin:/bin" };
+const TMP_KEEP_BYTES = 64 << 20;   // files in /tmp or ~ bigger than this aren't stored in checkpoints
 
-import { cacheDir } from "./paths.js";
-export { cacheDir };
 const snapPath = (name) => join(cacheDir(), `${name}.snap`);
 
-// one policy for boot and restore (a restore needs the same devices); `gate` opens it during prepare only
+// one policy for build and restore (a restore needs the same devices); `gate` opens it during prepare only
 const gate = { open: false };
 const direct = directBackend();
 const inner = Object.assign(Object.create(direct), {
@@ -41,32 +49,60 @@ const net = policyBackend(inner, ({ name }) => gate.open && name === MIRROR, { c
 let distro;
 const getDistro = async () => (distro ??= await fetchDistro("alpine"));
 
-/** Build the base snapshot once (needs the network, ~1 min); later calls return the cached path. */
+/** Build the snapshot once (needs the network; ~1-2 min); later calls return the cached path. */
 export async function prepare({ name = BASE, extra = [], memoryMiB = 1024, force = false, log = () => {} } = {}) {
   const path = snapPath(name);
   if (existsSync(path) && !force) return path;
   mkdirSync(cacheDir(), { recursive: true });
-  if (name === BASE) for (const f of readdirSync(cacheDir()))   // older base snapshots (another package list)
+  if (name === BASE) for (const f of readdirSync(cacheDir()))   // older base snapshots
     if (/^base(-[0-9a-f]{8})?\.snap$/.test(f) && f !== `${BASE}.snap`) { try { rmSync(join(cacheDir(), f)); log(`removed the old snapshot ${f}`); } catch { } }
-  log(`building sandbox snapshot ${path} (one-time: Alpine + ${[...PACKAGES, ...extra].length} packages)`);
+  log(`building the sandbox snapshot (one-time, 1-2 min: Alpine + ${[...PACKAGES, ...extra].length} packages + a warm Python)`);
   gate.open = true;
+  let vm;
   try {
-    const vm = await createKernel({ distro: await getDistro(), net, memoryMiB });
-    // the community repository (numpy, Pillow live there), from the same mirror as main
-    await vm.exec("/bin/sh", ["-c", "grep -q '/community$' /etc/apk/repositories || sed -n 's#/main$#/community#p' /etc/apk/repositories >> /etc/apk/repositories"], { user: "root" });
+    vm = await createKernel({ distro: await getDistro(), net, memoryMiB });
+    const root = (script, input) => vm.exec("/bin/sh", ["-c", script], { user: "root", ...(input ? { input } : {}) });
+    // the community repository (numpy, Pillow, ... live there), from the same mirror as main
+    await root("grep -q '/community$' /etc/apk/repositories || sed -n 's#/main$#/community#p' /etc/apk/repositories >> /etc/apk/repositories");
     const r = await vm.exec("sudo", ["apk", "add", "-q", ...PACKAGES, ...extra]);
     if (r.exitCode !== 0) throw new Error(`apk add failed: ${r.stderr}`);
-    // matplotlib builds a font cache on its first import (in the user's ~/.cache): build it now, once, into the snapshot
-    await vm.exec("/usr/bin/python3", ["-c", "import matplotlib.pyplot"], { env: ENV, cwd: "/home/user" });
+    gate.open = false;
     // the agent gets no sudo: unkernel's doas rule lets `user` in without a password; remove it
-    await vm.exec("/bin/sh", ["-c", "rm -f /etc/doas.d/kw-user.conf; delgroup user wheel 2>/dev/null; true"], { user: "root" });
+    await root("rm -f /etc/doas.d/kw-user.conf; delgroup user wheel 2>/dev/null; true");
     const su = await vm.exec("/bin/sh", ["-c", "sudo -n true 2>&1; echo rc=$?"]);
     if (/rc=0\s*$/.test(su.stdout)) throw new Error("the agent user can still sudo");
-    gate.open = false;
+    // /tmp becomes a plain directory (the session's /tmp is mounted there per call); /var/tmp points at it;
+    // pyd's pipes live in /run/aits; matplotlib's cache outside home
+    const setup = await root("umount /tmp 2>/dev/null; rm -rf /var/tmp && ln -s /tmp /var/tmp && " +
+      "mkdir -p /opt/aits /run/aits /var/cache/aits-mpl && cat > /opt/aits/pyd.py && " +
+      "mkfifo /run/aits/req /run/aits/done && chown -R user /run/aits /var/cache/aits-mpl && echo ok", PYD);
+    if (!/ok/.test(setup.stdout)) throw new Error(`snapshot setup failed: ${setup.stderr}`);
+    // the warm Python: started in the background, saved into the snapshot once its imports are done
+    await vm.exec("/bin/sh", ["-c", "nohup /usr/bin/python3 /opt/aits/pyd.py > /run/aits/pyd.log 2>&1 &"], { env: ENV, cwd: "/" });
+    const t0 = Date.now();
+    for (;;) {
+      const s = await vm.exec("/bin/sh", ["-c", "test -e /run/aits/ready && echo READY; cat /run/aits/pyd.log"]);
+      if (/READY/.test(s.stdout)) break;
+      if (/Traceback|Error/.test(s.stdout) || Date.now() - t0 > 300_000) throw new Error(`the warm Python didn't start: ${s.stdout.slice(-500)}`);
+      await new Promise((res) => setTimeout(res, 1000));
+    }
+    log(`warm Python ready after ${Math.round((Date.now() - t0) / 1000)} s; saving the snapshot`);
     await vm.snapshot({ commit: (s) => writeFileSync(path, encodeSnapshot(s)) });
-  } finally { gate.open = false; }
+  } finally { gate.open = false; try { vm?.stop(); } catch { } }
   return path;
 }
+
+// the decoded snapshot, once per process (~620 MB in memory; the daemon keeps it warm, unload() frees it)
+let cached = null;
+async function snapshot(name = BASE, memoryMiB = 1024) {
+  if (cached?.name !== name) cached = { name, snap: decodeSnapshot(readFileSync(await prepare({ name, memoryMiB }))) };
+  return cached.snap;
+}
+/** Load the snapshot into memory now (the daemon's "warm"). */
+export async function preload(opts = {}) { await snapshot(opts.name, opts.memoryMiB); }
+/** Forget the decoded snapshot (the daemon, when keep-warm is off). */
+export function unload() { cached = null; }
+export const loaded = () => !!cached;
 
 const HEAD = 3000, TAIL = 1000;   // what the model sees of one output; the rest is spilled to /work/.out/N
 export function clip(text, spillPath) {
@@ -74,85 +110,120 @@ export function clip(text, spillPath) {
   const lines = text.split("\n").length;
   return `${text.slice(0, HEAD)}\n... [${text.length} chars, ${lines} lines in all; full output in ${spillPath}] ...\n${text.slice(-TAIL)}`;
 }
+const IMAGE = /\.(png|jpe?g|gif|svg)$/i;
+// `python3 file.py args`, optionally after one `cd dir &&` / `cd dir;`, and nothing else (no pipes, redirects, $...)
+const PY_LINE = /^\s*(?:cd\s+([^\s;&|<>`$]+)\s*(?:&&|;)\s*)?python3?\s+([^\s;&|<>`$]+\.py)((?:\s+[^\s;&|<>`$]+)*)\s*$/;
+const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-/** Restore a sandbox from the snapshot. files: {relative path under /work: content}; commands: {name: fn} host commands.
- *  folder: a real directory to show as /work (read-only underneath, changes in memory on top; see overlay.js). */
-/** A machine restored from the snapshot, with nothing mounted yet: what the daemon keeps warm. */
-export async function boot({ name = BASE, memoryMiB = 1024 } = {}) {
-  const snap = decodeSnapshot(readFileSync(await prepare({ name, memoryMiB })));
-  return createKernel({ distro: await getDistro(), net, memoryMiB, restore: snap });
-}
-
-export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands = {}, folder = null, kernel = null } = {}) {
+/** A session's sandbox. files: {path under /work: content}; commands: {name: fn} host commands; folder: a real directory
+ *  shown as /work (read-only underneath, changes on top; overlay.js). Same interface as before machines became per-call. */
+export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands = {}, folder = null } = {}) {
   const t0 = performance.now();
-  const vm = kernel || await boot({ name, memoryMiB });
-  // /work is a host-side MemoryFs. replaceWork() swaps in a new one (undo, resume): the guest caches file data and
-  // directory entries, and host-side edits don't invalidate them, so a fresh mount is the only clean way back.
-  let fs, mount;
-  const changed = new Map();   // what the guest changed under /work (paths relative to /work): path -> "file" | "removed"
-  const watch = (f) => f.onChange(({ type, path, to }) => {
+  const snap = await snapshot(name, memoryMiB);
+  let fs = folder ? new OverlayFs(folder) : new MemoryFs();
+  let tmp = new MemoryFs(), home = new MemoryFs();
+  for (const [p, c] of Object.entries(files)) fs.writeFile(p.startsWith("/") ? p : `/${p}`, c);
+  let cwd = "/work", spills = 0, closed = false, next = null;
+  const changed = new Map();   // what changed under /work (relative paths): path -> "file" | "removed"
+  let runChanged = new Set();  // /work paths written during the current call (for newImages)
+  const note = (type, path, to) => {
     if (path.startsWith("/.out")) return;
     if (type === "remove") changed.set(path, "removed");
-    else if (type === "rename") { changed.set(path, "removed"); changed.set(to, "file"); }
-    else if (type === "create" || type === "write" || type === "truncate") changed.set(path, "file");
-  });
-  fs = folder ? new OverlayFs(folder) : new MemoryFs();
-  for (const [p, c] of Object.entries(files)) fs.writeFile(p.startsWith("/") ? p : `/${p}`, c);
-  watch(fs);
-  mount = await vm.mount("/work", fs);
-  for (const [cmd, fn] of Object.entries(commands)) await vm.addCommand(cmd, fn);
-  let spills = 0, mark = 0;
+    else if (type === "rename") { changed.set(path, "removed"); changed.set(to, "file"); runChanged.add(to); }
+    else if (type === "create" || type === "write" || type === "truncate") { changed.set(path, "file"); runChanged.add(path); }
+  };
+  let unwatch = fs.onChange(({ type, path, to }) => note(type, path, to));
+
+  const restore = () => createKernel({ distro, net, memoryMiB, restore: snap });
+  await getDistro();
+  const prewarm = () => { if (!closed && !next) next = restore().catch(() => null); };
+  /** One machine for one job: restored (or the pre-restored one), the three file systems mounted, then thrown away. */
+  async function withMachine(job) {
+    let vm = next ? await next : null; next = null;
+    if (!vm) vm = await restore();
+    try {
+      await vm.mount("/work", fs); await vm.mount("/tmp", tmp); await vm.mount("/home/user", home);
+      for (const [cmd, fn] of Object.entries(commands)) await vm.addCommand(cmd, fn);
+      return await job(vm);
+    } finally { try { vm.stop(); } catch { } prewarm(); }
+  }
+  prewarm();
+  if (next) await next.then((vm) => { next = Promise.resolve(vm); });   // openMs includes the first restore
+
+  const rel = (p) => { p = String(p ?? ""); return p.startsWith("/") ? p : `/work/${p}`; };
+  const where = (p) => {   // which session file system a guest path lives on, and the path inside it
+    const a = rel(p).replace(/\/+$/, "") || "/";
+    for (const [pre, f] of [["/work", () => fs], ["/tmp", () => tmp], ["/var/tmp", () => tmp], ["/home/user", () => home]])
+      if (a === pre || a.startsWith(pre + "/")) return { f: f(), p: a.slice(pre.length) || "/" };
+    return null;
+  };
 
   const box = {
-    vm, openMs: performance.now() - t0,
     get fs() { return fs; },
     folder,
-    /** /work as data for a checkpoint: the whole tree (scratch), or only the in-memory layer over the folder. */
-    workState() {
-      if (!folder) return { kind: "memory", manifest: manifestOf(fs) };
-      return { kind: "overlay", folder, manifest: manifestOf(fs.upper), ...fs.serialize() };
-    },
-    /** Unmount /work and mount a fresh one from a workState(); the .out spills carry over. Not while a command runs. */
-    async replaceWork(work) {
-      const upper = new MemoryFs();
-      restoreManifest(upper, work.manifest);
-      const next = work.kind === "overlay" ? new OverlayFs(folder || work.folder, { ...work, upper }) : upper;
-      const spillsFrom = fs.upper || fs;
-      if (spillsFrom.stat("/.out")) for (const n of spillsFrom.list("/.out")) (next.upper || next).writeFile(`/.out/${n}`, spillsFrom.readFile(`/.out/${n}`));
-      await mount.unmount();
-      fs = next; changed.clear(); watch(fs);
-      mount = await vm.mount("/work", fs);
-    },
-    /** Run a script. Returns {exitCode, output (clipped), full, spill, ms, timedOut}. */
-    async run(code, lang = "sh", { timeoutS = 120, asRoot = false } = {}) {
-      const py = lang === "py" || lang === "python";
-      const path = `/tmp/aits-${randomBytes(4).toString("hex")}.${py ? "py" : "sh"}`;
-      await sh(vm, 'cat > "$1"', [path], { input: code });
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), (timeoutS + 5) * 1000);
+    get openMs() { return openMs; },
+    /** Run a script in a fresh machine. Returns {exitCode, output (clipped), full, spill, ms, timedOut}. */
+    async run(code, lang = "sh", { timeoutS = 120, asRoot = false, cwd: fixed = null } = {}) {   // cwd: run there, remember nothing (the check)
+      let dir = fixed || cwd;
+      let py = lang === "py" || lang === "python", argv = [];
+      if (!py && !asRoot) {   // `python3 file.py args` alone: the warm Python runs it (no 10-20 s of imports)
+        const m = String(code).trim().match(PY_LINE);
+        if (m) {
+          if (m[1]) {   // the cd, as the shell would do it (and remember it)
+            const d = m[1].startsWith("/") ? m[1] : `${dir}/${m[1]}`.replace(/\/\.\/?/g, "/");
+            const w = where(d);
+            if (!w || w.f.stat(w.p)?.type !== "dir") m.length = 0;   // a cd that would fail: leave it to the shell
+            else { dir = d.replace(/\/+$/, "") || "/"; if (!fixed) cwd = dir; }
+          }
+          if (m.length) { py = "file"; argv = [m[2], ...m[3].trim().split(/\s+/).filter(Boolean)]; }
+        }
+      }
+      const id = ++spills;
       const t = performance.now();
+      runChanged = new Set();
       let r;
       try {
-        r = await vm.exec("/usr/bin/timeout", [String(timeoutS), py ? "/usr/bin/python3" : "/bin/bash", path],
-          { cwd: "/work", env: ENV, signal: ac.signal, maxBuffer: 16 << 20, ...(asRoot ? { user: "root" } : {}) });
-      } catch (e) {
-        r = { exitCode: null, stdout: "", stderr: String(e.message || e) };
-      } finally { clearTimeout(timer); sh(vm, 'rm -f "$1"', [path]).catch(() => {}); }
+        r = await withMachine(async (vm) => {
+          const opts = { cwd: "/work", env: ENV, maxBuffer: 16 << 20, ...(asRoot ? { user: "root" } : {}) };
+          if (py) {
+            const file = py === "file" ? (argv[0].startsWith("/") ? argv[0] : `${dir}/${argv[0]}`) : `/tmp/.aits/run-${id}.py`;
+            if (py !== "file") tmp.writeFile(`/.aits/run-${id}.py`, code);
+            const req = JSON.stringify({ file, cwd: dir, argv: py === "file" ? [file, ...argv.slice(1)] : [file], out: "/run/aits/out", err: "/run/aits/err" });
+            return vm.exec("/usr/bin/timeout", [String(timeoutS), "/bin/sh", "-c",
+              'printf "%s\\n" "$1" > /run/aits/req; code=$(cat /run/aits/done); cat /run/aits/out; cat /run/aits/err >&2; exit $code', "sh", req], opts);
+          }
+          // sh: start in the remembered directory; record where it ended (the trap runs on every exit)
+          tmp.writeFile(`/.aits/run-${id}.sh`, `cd ${q(dir)} 2>/dev/null || cd /work\ntrap 'pwd > /tmp/.aits/cwd 2>/dev/null' EXIT\n${code}\n`);
+          const res = await vm.exec("/usr/bin/timeout", [String(timeoutS), "/bin/bash", `/tmp/.aits/run-${id}.sh`], opts);
+          try { const d = Buffer.from(tmp.readFile("/.aits/cwd")).toString().trim(); if (d.startsWith("/") && !fixed) cwd = d; } catch { }
+          return res;
+        });
+      } catch (e) { r = { exitCode: null, stdout: "", stderr: String(e.message || e) }; }
+      for (const f of [`/.aits/run-${id}.py`, `/.aits/run-${id}.sh`]) try { tmp.rm(f, { force: true }); } catch { }
       const full = (r.stdout || "") + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "");
-      const spill = `/work/.out/${++spills}`;
-      fs.writeFile(`/.out/${spills}`, full);
-      return { exitCode: r.exitCode, output: clip(full, spill), full, spill, ms: performance.now() - t,
-               timedOut: r.exitCode === 124 || r.signal === 15 };
+      const spill = `/work/.out/${id}`;
+      fs.writeFile(`/.out/${id}`, full);
+      return { exitCode: r.exitCode, output: clip(full, spill), full, spill, ms: performance.now() - t, timedOut: r.exitCode === 124 };
     },
-    async read(p) { const r = await sh(vm, 'cat "$1"', [abs(p)], { maxBuffer: 32 << 20 }); if (r.exitCode) throw new Error(r.stderr.trim() || `cannot read ${p}`); return r.stdout; },
-    async write(p, s) { const r = await sh(vm, 'mkdir -p "$(dirname "$1")" && cat > "$1"', [abs(p)], { input: s }); if (r.exitCode) throw new Error(r.stderr.trim() || `cannot write ${p}`); },
-    /** Image files under /work changed since the last call (for front ends that can show them). */
-    async newImages() {
-      const r = await sh(vm, `touch /tmp/.aits-mark-${mark + 1}; [ -e /tmp/.aits-mark-${mark} ] && find /work -path /work/.out -prune -o -type f \\( -name '*.png' -o -name '*.jpg' -o -name '*.jpeg' -o -name '*.gif' -o -name '*.svg' \\) -newer /tmp/.aits-mark-${mark} -print`);
-      mark++;
-      return r.stdout.split("\n").filter(Boolean);
+    /** Read a file (the session's file systems directly; anything else from a machine). */
+    async read(p) {
+      const w = where(p);
+      if (w) { try { return Buffer.from(await w.f.readFile(w.p)).toString("utf8"); } catch { throw new Error(`cannot read ${p}: no such file`); } }
+      const r = await withMachine((vm) => vm.exec("/bin/cat", [rel(p)], { maxBuffer: 32 << 20 }));
+      if (r.exitCode) throw new Error(r.stderr.trim() || `cannot read ${p}`);
+      return r.stdout;
     },
-    /** Files the guest created, changed or removed under /work: [{path (relative), state: "file"|"removed"}]. */
+    /** Write a file on the agent's behalf (only where the agent can write: /work, /tmp, ~). */
+    async write(p, s) {
+      const w = where(p);
+      if (!w || w.p === "/") throw new Error(`cannot write ${p}: only /work, /tmp and /home/user are writable`);
+      if (w.f === fs && fs.hostWrite) await fs.hostWrite(w.p, s);
+      else w.f.writeFile(w.p, s);
+      if (w.f === fs) { changed.set(w.p, "file"); runChanged = new Set([w.p]); }
+    },
+    /** Image files under /work written by the last call (for front ends that show them). */
+    async newImages() { return [...runChanged].filter((p) => IMAGE.test(p) && fs.stat(p)?.type === "file").map((p) => `/work${p}`); },
+    /** Files created, changed or removed under /work: [{path (relative), state: "file"|"removed"}]. */
     changes() {
       const out = [];
       for (const p of changed.keys()) {
@@ -162,10 +233,26 @@ export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands
       }
       return out.sort((x, y) => x.path.localeCompare(y.path));
     },
-    async close() { try { await vm.exec("/sbin/poweroff", [], { user: "root" }); } catch { } try { vm.stop?.(); } catch { } },
+    /** Everything a checkpoint needs: /work (all of it, or the overlay's top layer), /tmp, ~, and the directory. */
+    workState() {
+      const extra = { tmp: manifestOf(tmp, "/", { skip: ["/.aits"], maxBytes: TMP_KEEP_BYTES }), home: manifestOf(home, "/", { maxBytes: TMP_KEEP_BYTES }), cwd };
+      if (!folder) return { kind: "memory", manifest: manifestOf(fs), ...extra };
+      return { kind: "overlay", folder, manifest: manifestOf(fs.upper), ...fs.serialize(), ...extra };
+    },
+    /** Go back to (or resume from) a workState(). The next call's machine simply mounts the restored file systems. */
+    async replaceWork(work) {
+      const upper = new MemoryFs();
+      restoreManifest(upper, work.manifest);
+      const nextFs = work.kind === "overlay" ? new OverlayFs(folder || work.folder, { ...work, upper }) : upper;
+      const from = fs.upper || fs;   // the spills carry over: the transcript still points at them
+      if (from.stat("/.out")) for (const n of from.list("/.out")) (nextFs.upper || nextFs).writeFile(`/.out/${n}`, from.readFile(`/.out/${n}`));
+      unwatch(); fs = nextFs; changed.clear(); unwatch = fs.onChange(({ type, path, to }) => note(type, path, to));
+      tmp = new MemoryFs(); if (work.tmp) restoreManifest(tmp, work.tmp);
+      home = new MemoryFs(); if (work.home) restoreManifest(home, work.home);
+      cwd = work.cwd || "/work";
+    },
+    async close() { closed = true; const vm = next ? await next : null; next = null; try { vm?.stop(); } catch { } },
   };
-  await box.newImages();   // set the first mark
+  const openMs = performance.now() - t0;
   return box;
 }
-
-const abs = (p) => { p = String(p ?? ""); return p.startsWith("/") ? p : `/work/${p}`; };

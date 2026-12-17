@@ -177,6 +177,17 @@ export class OverlayFs {
   // ------------------------------------------------------------ host side
   // the host-side MemoryFs-style calls the rest of aits uses (spills, images, `o`): upper first, then the folder
   writeFile(p, data, opts) { this.upper.writeFile(p, data, opts); }
+  /** A write from the host on the agent's behalf (the edit/write tools): the same bookkeeping as a write from the guest
+   *  (the folder's version recorded for the conflict check, parents copied up, a whiteout cleared). */
+  async hostWrite(p, data) {
+    if (this.#inUpper(p)) { this.upper.writeFile(p, data); return; }
+    const la = await this.#lowerAttr(p);
+    if (la && la.type !== "file") throw new FsError("EISDIR", p);
+    this.#recordBase(p);
+    await this.#ensureParents(p).catch(() => {});
+    this.upper.writeFile(p, data, la ? { mode: la.mode } : undefined);   // MemoryFs makes missing parents
+    this.#clearWhiteout(p, false);
+  }
   stat(p) { if (this.upper.exists(p)) return this.upper.stat(p); if (!this.#lowerVisible(p)) return undefined; try { const s = statSync(join(this.dir, p)); return { type: s.isDirectory() ? "dir" : "file", size: s.size }; } catch { return undefined; } }
   list(p) { if (this.upper.exists(p)) return this.upper.list(p); return []; }
   readFile(p) { return this.upper.exists(p) ? this.upper.readFile(p) : (this.#lowerVisible(p) ? readFileSync(join(this.dir, p)) : (() => { throw enoent(p); })()); }

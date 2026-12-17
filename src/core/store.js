@@ -32,27 +32,28 @@ function putBlob(bytes) {
 const getBlob = (hash) => readFileSync(join(blobsDir(), hash.slice(0, 2), hash));
 
 /** /work as a manifest [{path, type, mode, hash|target}], blobs written as needed. Skips the .out spill directory. */
-export function manifestOf(fs, dir = "/") {
-  const out = [];
+export function manifestOf(fs, dir = "/", opts = {}) {
+  // opts.skip: paths left out (default /.out, the spills); opts.maxBytes: bigger files are noted, not stored (a huge
+  // temporary file in /tmp shouldn't ride along in every checkpoint)
+  const skip = opts.skip || ["/.out"], out = [];
   for (const name of fs.list(dir)) {
     const p = dir === "/" ? `/${name}` : `${dir}/${name}`;
-    if (p === "/.out") continue;
+    if (skip.includes(p)) continue;
     const st = fs.stat(p);
     if (!st) continue;
-    if (st.type === "dir") { out.push({ path: p, type: "dir", mode: st.mode }); out.push(...manifestOf(fs, p)); }
+    if (st.type === "dir") { out.push({ path: p, type: "dir", mode: st.mode }); out.push(...manifestOf(fs, p, opts)); }
     else if (st.type === "symlink") out.push({ path: p, type: "symlink", target: fs.readlink(p) });
+    else if (opts.maxBytes && st.size > opts.maxBytes) out.push({ path: p, type: "skipped", size: st.size });
     else out.push({ path: p, type: "file", mode: st.mode, hash: putBlob(fs.readFile(p)) });
   }
   return out;
 }
-
-/** Make the MemoryFs hold exactly what the manifest says (the .out spills stay). */
 export function restoreManifest(fs, manifest) {
   for (const name of fs.list("/")) if (name !== ".out") fs.rm(`/${name}`, { recursive: true, force: true });   // a fresh fs is empty already
   for (const e of manifest) {
     if (e.type === "dir") fs.mkdirp(e.path, { mode: e.mode });
     else if (e.type === "symlink") fs.writeLink(e.path, e.target);
-    else fs.writeFile(e.path, getBlob(e.hash), { mode: e.mode });
+    else if (e.type === "file") fs.writeFile(e.path, getBlob(e.hash), { mode: e.mode });
   }
 }
 

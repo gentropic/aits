@@ -12,7 +12,7 @@ import { Runner } from "../core/runner.js";
 import { FlmManager } from "../core/flm.js";
 import { SessionStore, dataDir } from "../core/store.js";
 import { readConfig, writeConfig, spentToday, byModelToday } from "../core/ledger.js";
-import { prepare, boot } from "../sandbox/unkernel.js";
+import { prepare, preload, unload, loaded } from "../sandbox/unkernel.js";
 import { pipePath, newToken, codeVersion, lines, send } from "./protocol.js";
 
 const VERSION = codeVersion();
@@ -24,7 +24,7 @@ const RUNNER_METHODS = new Set(["send", "interrupt", "coach", "approve", "state"
 const finished = new Map();   // sid -> {result, diff, pending} of background runs that already closed (for `wait`)
 const live = new Map();   // sid -> {runner, clients:Set<sock>, log:[], bg, result, waiters:[]}
 const flm = new FlmManager({ log });
-const pool = { kernel: null, filling: null };
+const pool = { filling: null };   // "warm" = the decoded snapshot held in memory (every call restores its own machine from it)
 let power = "unknown";   // "ac" | "battery" | "unknown"
 
 // ------------------------------------------------------------ keeping warm
@@ -33,12 +33,11 @@ function warmAllowed() {
   return k === "always" || (k === "plugged" && power !== "battery");
 }
 async function fillPool() {
-  if (pool.kernel || pool.filling || !warmAllowed()) return;
-  pool.filling = (async () => { try { pool.kernel = await boot(); log("warm sandbox ready"); } catch (e) { log(`warm sandbox failed: ${e.message}`); } })()
+  if (loaded() || pool.filling || !warmAllowed()) return;
+  pool.filling = (async () => { try { await preload(); log("snapshot loaded (warm)"); } catch (e) { log(`warm load failed: ${e.message}`); } })()
     .finally(() => { pool.filling = null; });
 }
-function takeKernel() { const k = pool.kernel; pool.kernel = null; setTimeout(fillPool, 2000); return k; }
-async function dropPool() { const k = pool.kernel; pool.kernel = null; if (k) { try { await k.exec("/sbin/poweroff", [], { user: "root" }); } catch { } try { k.stop?.(); } catch { } } }
+async function dropPool() { if (loaded() && ![...live.values()].length) { unload(); log("snapshot unloaded (cold)"); } }
 
 function checkPower() {
   if (process.platform !== "win32") return;
@@ -90,7 +89,7 @@ async function openRunner(params, opener, rid) {
   let entry = null;
   const early = [];   // events before the entry exists (the sandbox's "ready")
   const on = (ev) => { if (entry) broadcast(entry, ev); else { early.push(ev); if (opener) send(opener, { rid, event: ev }); } };
-  const env = { kernel: takeKernel(), flm, on };
+  const env = { flm, on };
   const o = { model: params.model, coach: params.coach, check: params.check, folder: params.folder, anchor: params.anchor,
               files: Object.fromEntries(Object.entries(params.files || {}).map(([k, v]) => [k, Buffer.from(v, "base64")])),
               maxSteps: params.maxSteps, log: params.log, interactive: params.interactive !== false, bg: !!params.bg };
@@ -166,7 +165,7 @@ async function handle(sock, msg, state) {
     case "list":
       return reply([...live.values()].map((e) => ({ ...e.runner.state(), bg: e.bg, clients: e.clients.size })));
     case "status":
-      return reply({ pid: process.pid, version: VERSION, power, keepWarm: readConfig().keepWarm, warm: !!pool.kernel,
+      return reply({ pid: process.pid, version: VERSION, power, keepWarm: readConfig().keepWarm, warm: loaded(),
                      flm: { up: await flm.up(), own: flm.ownServer }, cap: readConfig().dailyCapUSD, spentToday: spentToday(),
                      byModel: byModelToday(), sessions: [...live.values()].map((e) => ({ ...e.runner.state(), bg: e.bg, clients: e.clients.size })) });
     case "config": {

@@ -1,0 +1,34 @@
+// The sandbox's guarantees, checked directly (no model): a fresh machine per call, what persists and what doesn't,
+// the warm Python, undo of everything, and timings.   node --experimental-wasm-jspi bench/sandbox-test.mjs
+import { open, prepare } from "../src/sandbox/unkernel.js";
+let t = performance.now();
+await prepare({ log: (m) => console.log("  " + m) });
+console.log(`snapshot ready (${((performance.now() - t) / 1000).toFixed(0)} s)`);
+const box = await open({ files: { "a.txt": "work\n" } });
+console.log(`open ${Math.round(box.openMs)} ms`);
+const sh = async (c, lang = "sh") => { const s = performance.now(); const r = await box.run(c, lang, { timeoutS: 60 }); return `${String(Math.round(performance.now() - s)).padStart(5)} ms  exit ${r.exitCode}: ${r.full.trim().replace(/\n/g, " | ").slice(0, 100)}`; };
+console.log("cd persists      ", await sh("mkdir -p /work/sub && cd /work/sub && pwd"));
+console.log("  next call      ", await sh("pwd"));
+console.log("export doesn't   ", await sh("export FOO=1"), "|", await sh("echo ${FOO:-unset}"));
+console.log("/tmp persists    ", await sh("echo kept > /tmp/t.txt"), "|", await sh("cat /tmp/t.txt /var/tmp/t.txt"));
+console.log("~ persists       ", await sh("echo hi > ~/note"), "|", await sh("cat ~/note"));
+console.log("bg dies          ", await sh("(sleep 30; echo late > /tmp/late) & echo started"), "|", await sh("pgrep sleep || echo none; ls /tmp"));
+console.log("py warm          ", await sh("import matplotlib.pyplot as plt, numpy as np\nplt.plot(np.arange(5)); plt.savefig('/work/p.png'); print('plot', np.random.randint(1000))", "py"));
+console.log("  images         ", JSON.stringify(await box.newImages()));
+console.log("py random again  ", await sh("import numpy as np; print(np.random.randint(1000))", "py"));
+console.log("py vars don't    ", await sh("x = 41", "py"), "|", await sh("print(x)", "py"));
+console.log("python3 file.py  ", await sh("echo 'import sys, pandas; print(\"argv\", sys.argv[1:], \"pandas\", pandas.__version__)' > /work/s.py && echo ok"), "|", await sh("python3 s.py one two"));
+console.log("  wrong dir     ", await sh("cd /work/sub; python3 s.py"), "|", await sh("cd /work; python3 s.py one two"));
+console.log("py exit code     ", await sh("import sys; sys.exit(3)", "py"));
+console.log("py exception     ", await sh("1/0", "py"));
+console.log("sh exit + cwd    ", await sh("cd /tmp; exit 4"), "|", await sh("pwd"));
+console.log("timeout          ", await box.run("sleep 10", "sh", { timeoutS: 2 }).then((r) => `exit ${r.exitCode} timedOut ${r.timedOut}`));
+await box.write("/work/w.txt", "host-written\n");
+console.log("write/read tools ", JSON.stringify(await box.read("/work/w.txt")), JSON.stringify((await box.read("/etc/alpine-release")).trim()));
+const st = box.workState();
+await sh("rm /tmp/t.txt ~/note /work/a.txt; cd /");
+console.log("after changes    ", await sh("ls /tmp ~ /work | tr '\\n' ' '; pwd"));
+await box.replaceWork(st);
+console.log("undo restores all", await sh("cat /tmp/t.txt ~/note /work/a.txt | tr '\\n' ' '; pwd"));
+console.log("no sudo          ", await sh("sudo -n true 2>&1 | head -1; id -un"));
+await box.close(); process.exit(0);

@@ -152,4 +152,15 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   same request then took lfm3 one step. The TUI also lost keystrokes (a readline interface per prompt, raw mode
   toggled around runs) and had no history: now one raw-mode handler for the session and its own line editor
   (src/cli/input.js) with history in ~/.local/share/aits/history and bracketed paste.
+- A fresh machine for every call (Arthur's idea, 2026-12-17): the snapshot holds a Python (src/sandbox/pyd.py) with
+  numpy, pandas, scipy, matplotlib and Pillow already imported and a figure drawn, waiting on a pipe in /run/aits.
+  Each run/read restores a new machine (~150 ms), mounts the session's /work, /tmp and /home/user (host-side, all
+  checkpointed; /var/tmp links to /tmp), does one thing, and is discarded; the next machine is pre-restored meanwhile.
+  So files persist everywhere the agent can write, processes and shell state never do, the working directory is
+  remembered, and undo/resume restore everything. A py run (or `[cd dir;] python3 file.py args`) hands its file to the
+  waiting Python: a plot ~2-3 s instead of ~20, pandas in 0.2 s instead of 12. An ordinary sh call costs ~170-250 ms
+  (was ~20). Measured: no memory leak over repeated machines; snapshot 621 MB. Gotchas met: the guest's /tmp is a
+  tmpfs (unmounted at build so it can be mounted over); matplotlib's font cache must live outside the mounted home;
+  the waiting Python must reseed its RNGs, clear its import caches (it started before /work existed) and put the
+  script's directory first on sys.path; tracebacks are trimmed to the user's frames; checks always run from /work.
 
