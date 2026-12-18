@@ -12,6 +12,7 @@ import { changesOf, describe, apply } from "../sandbox/diff.js";
 import { readConfig, spentToday, addSpend, isPaid, CapError, money } from "./ledger.js";
 import { instructions, memoryDir, memoryPrompt, curate } from "./memory.js";
 import { saveTaskFrom } from "./tasks.js";
+import { mcpConfig, McpHub } from "./mcp.js";
 
 const FOLDER_NOTE = "/work is the person's own project folder. Your changes stay in the sandbox until they review and apply them, so edit freely, but keep changes focused on the task.";
 const stripNote = (t) => String(t || "").replace(/\n\n\((Input files|The piped input).*$/s, "");
@@ -53,7 +54,7 @@ export class Runner {
       check: this.o.check, maxSteps: this.o.maxSteps || 40, logFile: this.o.log, interactive: this.o.interactive !== false,
       // fetch & co.: ask the person in the TUI; plain mode only with --yes; background and MCP runs can't ask
       approve: this.o.bg ? "refuse" : this.o.interactive === false ? (this.o.yes ? "yes" : "refuse") : "ask",
-      restore: cp || undefined, systemExtra: this.#systemExtra(), mounts: [{ path: "/memory", dir: this.memDir }],
+      restore: cp || undefined, systemExtra: this.#systemExtra(), mounts: [{ path: "/memory", dir: this.memDir }], mcp: this.mcp,
       gate: (model, role) => this.#gate(model, role), on: (ev) => this.#onEvent(ev),
     });
     this.workerSpent = this.session.state.cost; this.coachSpent = this.session.state.coachCost;
@@ -64,8 +65,12 @@ export class Runner {
   /** The project folder (or, for scratch sessions, where it started): instructions and memory hang off it. */
   get project() { return this.o.folder || this.o.anchor || process.cwd(); }
   get memDir() { return this._memDir ??= memoryDir(this.project); }
+  get mcp() { return this._mcp ??= new McpHub(mcpConfig(this.project)); }
   #systemExtra() {
-    return [this.folder ? FOLDER_NOTE : "", instructions(this.project), memoryPrompt(this.memDir)].filter(Boolean).join("\n\n");
+    const mcp = this.mcp.names.length ? `MCP tools (servers: ${this.mcp.names.join(", ")}): run "mcp" to list them with their exact names; "mcp help <name>" shows ` +
+      `a tool's arguments and an example call to copy; "mcp call <name> '<json>'" calls it (in Python: import mcp; mcp.call("<name>", key=value)). ` +
+      `Discover tools when you need them, filter big results in code; calls that can change things ask the person first.` : "";
+    return [this.folder ? FOLDER_NOTE : "", instructions(this.project), memoryPrompt(this.memDir), mcp].filter(Boolean).join("\n\n");
   }
 
   /** After a session: the coach (or a Claude worker) curates the project memory. Returns {changes, cost, note?}. */
@@ -199,5 +204,5 @@ export class Runner {
     return kept.map((c) => c.path);
   }
 
-  async close() { await this.session?.close().catch(() => {}); this.release?.(); }
+  async close() { await this.session?.close().catch(() => {}); this._mcp?.close(); this.release?.(); }
 }

@@ -12,6 +12,7 @@ import { resolveModel } from "../models/table.js";
 import { TOOLS, execTool } from "./tools.js";
 import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
 import { coachHint } from "./coach.js";
+import { resultText } from "./mcp.js";
 
 const SYSTEM = `You work in a Linux sandbox (Alpine, cwd /work) through tools:
 run (execute a sh or py script), edit (replace an exact string in a file), write (create a file), done (finish).
@@ -32,6 +33,29 @@ When the task is complete, call done with a short summary and the result.`;
 
 /** Write a message to a host command's stderr; returns {} (spread into the command's result). */
 async function say(call, text) { try { const w = call.stderr.getWriter(); await w.write(text); w.releaseLock(); } catch { } return {}; }
+/** A minimal example argument object from a JSON schema (required properties, or the first few), for `mcp help`. */
+function exampleArgs(schema = {}, depth = 0) {
+  const t = Array.isArray(schema.type) ? schema.type[0] : schema.type;
+  if (schema.enum) return schema.enum[0];
+  if (t === "object" || schema.properties) {
+    const props = schema.properties || {}, keys = (schema.required?.length ? schema.required : Object.keys(props)).slice(0, 4), o = {};
+    for (const k of keys) o[k] = depth > 3 ? "..." : exampleArgs(props[k] || {}, depth + 1);
+    return o;
+  }
+  if (t === "array") return [exampleArgs(schema.items || {}, depth + 1)];
+  if (t === "number" || t === "integer") return 0;
+  if (t === "boolean") return false;
+  return "...";
+}
+/** `mcp call` arguments: one JSON object, or key=value pairs (values parsed as JSON when they are). null if neither. */
+function parseArgs(raw, words) {
+  if (!raw) return {};
+  try { const v = JSON.parse(raw); return v && typeof v === "object" && !Array.isArray(v) ? v : null; } catch { }
+  if (!words.length || !words.every((w) => /^[A-Za-z_][\w-]*=/.test(w))) return null;
+  const o = {};
+  for (const w of words) { const i = w.indexOf("="), k = w.slice(0, i), v = w.slice(i + 1); try { o[k] = JSON.parse(v); } catch { o[k] = v; } }
+  return o;
+}
 /** Write data to a host command's stdout; returns {}. */
 async function out(call, data) { try { const w = call.stdout.getWriter(); await w.write(data); w.releaseLock(); } catch { } return {}; }
 
@@ -285,24 +309,27 @@ export class Session {
     for (const [name, c] of Object.entries(commands)) {
       const spec = typeof c === "function" ? { fn: c } : c;
       out[name] = !spec.sideEffect ? spec.fn : async (call) => {
-        const mode = this.opts.approve || (this.opts.interactive ? "ask" : "refuse");
-        const key = `${name}:${spec.key?.(call) ?? ""}`;
-        let yes = mode === "yes" || this.allowed.has(key);
-        if (!yes && mode === "refuse") return { exitCode: 1, ...(await say(call, `${name}: needs the person's approval, and nobody can answer in this run; do without it\n`)) };
-        if (!yes) {
-          const id = `${name}-${Date.now()}`;
-          const answer = await new Promise((resolve) => {
-            this.pendingApprovals.set(id, resolve);
-            this.#emit({ type: "approval.request", id, command: name, args: call.args, describe: spec.describe?.(call) || `${name} ${call.args.join(" ")}`,
-                         always: !!spec.key });
-          });
-          if (answer === "always") this.allowed.add(key);
-          yes = !!answer;
-        }
-        return yes ? spec.fn(call) : `${name}: refused by the person\n`;
+        const ok = await this.#approval(name, spec.key?.(call) ?? "", spec.describe?.(call) || `${name} ${call.args.join(" ")}`, !!spec.key);
+        if (ok === "nobody") return { exitCode: 1, ...(await say(call, `${name}: needs the person's approval, and nobody can answer in this run; do without it\n`)) };
+        return ok ? spec.fn(call) : `${name}: refused by the person\n`;
       };
     }
     return out;
+  }
+
+  /** Ask the person (or decide by opts.approve). Returns true, false, or "nobody" (a run that can't ask). */
+  async #approval(command, key, describe, canAlways) {
+    const mode = this.opts.approve || (this.opts.interactive ? "ask" : "refuse");
+    const k = `${command}:${key}`;
+    if (mode === "yes" || this.allowed.has(k)) return true;
+    if (mode === "refuse") return "nobody";
+    const id = `${command}-${Date.now()}`;
+    const answer = await new Promise((resolve) => {
+      this.pendingApprovals.set(id, resolve);
+      this.#emit({ type: "approval.request", id, command, describe, always: canAlways });
+    });
+    if (answer === "always") this.allowed.add(k);
+    return !!answer;
   }
 
   /** The built-in host commands. fetch: the one way out of the closed network, one approved URL at a time. Like
@@ -329,6 +356,49 @@ export class Session {
             .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n\n");
           return { exitCode: r.ok ? 0 : 22, ...(await out(call, t.trim() + "\n")) };
         },
+      },
+      // MCP in code mode: list / help / call the host's MCP servers from the sandbox (src/core/mcp.js). Errors come back as
+      // a message on stderr + exit 1 (never a thrown host error: unkernel would print its stack in the person's terminal).
+      mcp: async (call) => {
+        const fail = async (msg) => ({ exitCode: 1, ...(await say(call, `mcp: ${msg}\n`)) });
+        const hub = this.opts.mcp;
+        if (!hub || !hub.names.length) return fail("no MCP servers configured (~/.config/aits/mcp.json or the project's .mcp.json)");
+        const [sub = "list", ref, ...rest] = call.args;
+        try {
+          if (sub === "list" || sub === "ls") {   // concrete commands, not placeholders: small models copy what they see
+            const lines = [];
+            for (const server of hub.names) {
+              try {
+                for (const t of await hub.tools(server)) {
+                  lines.push(`${server}.${t.name}: ${(t.description || "").split("\n")[0].slice(0, 110)}${hub.preAllowed(server, t) ? " [runs without asking]" : ""}`);
+                  lines.push(`  arguments and an example: mcp help ${server}.${t.name}`);
+                }
+              } catch (e) { lines.push(`${server}: unavailable (${e.message})`); }
+            }
+            return lines.join("\n") + "\n";
+          }
+          if (sub === "help") {
+            const { server, name, def } = await hub.tool(ref);
+            return `${server}.${name}\n${def.description || ""}\n\ninput schema:\n${JSON.stringify(def.inputSchema || {}, null, 1)}\n\n` +
+              `example call (replace the values):\n  mcp call ${server}.${name} '${JSON.stringify(exampleArgs(def.inputSchema))}'\n`;
+          }
+          if (sub === "call") {
+            let raw = rest.join(" ").trim();
+            if (!raw) { const chunks = []; for await (const c of call.stdin) chunks.push(Buffer.from(c)); raw = Buffer.concat(chunks).toString("utf8").trim(); }
+            const args = parseArgs(raw, rest);
+            if (args === null) return fail(`arguments must be one JSON object, e.g. mcp call ${ref} '{"key": "value"}' (or key=value pairs); got: ${raw.slice(0, 80)}`);
+            const { server, name, def } = await hub.tool(ref);
+            if (!hub.preAllowed(server, def)) {
+              const ok = await this.#approval("mcp", `${server}.${name}`, `mcp ${server}.${name} ${JSON.stringify(args).slice(0, 200)}`, true);
+              if (ok === "nobody") return fail(`${server}.${name} needs the person's approval, and nobody can answer in this run`);
+              if (!ok) return fail(`${server}.${name} refused by the person`);
+            }
+            const r = await hub.call(server, name, args);
+            const text = resultText(r);
+            return r?.isError ? fail(text) : text + "\n";
+          }
+          return fail("usage: mcp | mcp help <server.tool> | mcp call <server.tool> '{json}'   (run mcp to see the tools)");
+        } catch (e) { return fail(e.message); }
       },
     };
   }

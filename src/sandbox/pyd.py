@@ -33,7 +33,7 @@ os.chdir(req.get("cwd") or "/work")
 import importlib
 importlib.invalidate_caches()
 sys.path_importer_cache.clear()
-sys.path[:0] = [os.path.dirname(os.path.abspath(req["file"])), "/work"]
+sys.path[:0] = [os.path.dirname(os.path.abspath(req["file"])), "/work", "/opt/aits/lib"]
 sys.argv = req.get("argv") or [req["file"]]
 code = 0
 if not os.path.exists(req["file"]):   # what python3 itself says

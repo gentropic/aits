@@ -176,4 +176,12 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   background runs (src/core/memory.js: one JSON plan of file writes/deletes + the new index). The curator must see the
   instruction files: without them it guessed facts AGENTS.md stated and told sessions to "read AGENTS.md first".
   Tested: a CSV quirk (semicolons, decimal commas) learned in one session, known to the next without reading the file.
+- MCP in code mode (2026-12-17): src/core/mcp.js (config from ~/.config/aits/mcp.json + the project's .mcp.json, a
+  stdio + streamable-HTTP client, a per-session hub that starts servers lazily) and the `mcp` host command + an
+  `import mcp` helper in the snapshot. Approvals per tool (readOnlyHint / config "allow" skip them). Tested on the
+  Chippy server: Haiku listed -> help -> one call (3 steps, 5 s, $0.0009). LFM3 copied the placeholder
+  "mcp help server.tool" literally, and host errors printed stacks in the terminal: now `mcp` prints concrete
+  commands per tool, `mcp help` ends with an example call built from the schema, `mcp call` also takes key=value,
+  errors return quietly; LFM3 then found the tool, fixed its own malformed arguments, and answered (it also made an
+  unasked harmless call: exactly why non-read-only calls ask).
 

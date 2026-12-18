@@ -52,6 +52,14 @@ worker mid-session (conversation and files carry over). `/save-task [name]` save
 files, every message you sent and a check command; `node bench/ladder.js [--arms lfm3,lfm3+haiku,haiku] [tasks]`
 replays saved tasks against each arm and prints pass/steps/cost.
 
+**MCP, code mode.** MCP servers configured in `~/.config/aits/mcp.json` or a project's `.mcp.json` (Claude Code's
+format; aits never reads Claude Code's own config) run on the host; the agent reaches them from the sandbox with
+`mcp` (list, with each tool's exact name), `mcp help <server.tool>` (arguments + an example call) and
+`mcp call <server.tool> '<json>'` (or key=value pairs), or `import mcp` in Python. No tool schemas in the prompt; results
+can be filtered in code. Tools that declare themselves read-only (or are listed in the server's `"allow"`) run straight
+away; any other call asks you (y / n / a = always this tool). Plain runs need `--yes`; background and MCP-started runs
+refuse. Servers start on first use and stop with the session.
+
 **The daemon (`aitsd`).** dust-sprites (the tray agent) starts it at login and restarts it if it stops; `aits --bg`
 starts it if needed. It keeps a sandbox warm, starts FastFlowLM when a local model is wanted (and keeps it warm), runs
 sessions that don't need a terminal, and keeps the ledger. Without it everything still runs in-process.

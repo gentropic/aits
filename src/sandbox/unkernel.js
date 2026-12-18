@@ -25,11 +25,12 @@ export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreut
                          "py3-numpy", "py3-pillow", "git", "ripgrep", "sqlite", "graphviz", "tree", "nodejs",
                          "py3-matplotlib", "py3-pandas", "py3-scipy"];
 const PYD = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "pyd.py"));
-const LAYOUT = 3;   // bump when the snapshot's setup (not the packages or pyd) changes
+const MCP_PY = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "mcp_helper.py"));   // `import mcp` in the sandbox
+const LAYOUT = 4;   // bump when the snapshot's setup (not the packages or pyd) changes
 // the name carries everything that shapes the snapshot, so a change builds a new one and prepare() drops the old ones
-const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
+const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(MCP_PY).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
 const MIRROR = "dl-cdn.alpinelinux.org";
-const ENV = { PYTHONPATH: "/work", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user",
+const ENV = { PYTHONPATH: "/work:/opt/aits/lib", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user",
               MPLBACKEND: "Agg",                    // matplotlib writes files only; plt.show() can't look for a display
               MPLCONFIGDIR: "/var/cache/aits-mpl",  // its font cache, built into the snapshot (home is a mount, empty at first)
               OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1",
@@ -78,6 +79,7 @@ export async function prepare({ name = BASE, extra = [], memoryMiB = 1024, force
       "mkdir -p /opt/aits /run/aits /var/cache/aits-mpl /memory && cat > /opt/aits/pyd.py && " +
       "mkfifo /run/aits/req /run/aits/done && chown -R user /run/aits /var/cache/aits-mpl && echo ok", PYD);
     if (!/ok/.test(setup.stdout)) throw new Error(`snapshot setup failed: ${setup.stderr}`);
+    await root("mkdir -p /opt/aits/lib && cat > /opt/aits/lib/mcp.py", MCP_PY);
     // the warm Python: started in the background, saved into the snapshot once its imports are done
     await vm.exec("/bin/sh", ["-c", "nohup /usr/bin/python3 /opt/aits/pyd.py > /run/aits/pyd.log 2>&1 &"], { env: ENV, cwd: "/" });
     const t0 = Date.now();
