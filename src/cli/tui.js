@@ -6,7 +6,7 @@
 import readline from "node:readline";
 import { Input } from "./input.js";
 import { MODELS, keyFor } from "../models/table.js";
-import { decodePNG, fit, toSixel, toHalfBlocks } from "./image.js";
+import { decodePNG, fit, toKitty, toSixel, toHalfBlocks } from "./image.js";
 import { tilde, ago } from "./picker.js";
 import { folderFor } from "./connect.js";
 import { homedir } from "node:os";
@@ -110,20 +110,23 @@ function query(seq, re, ms = 250) {
   return new Promise((done) => {
     let buf = "";
     const on = (d) => { buf += d.toString("latin1"); const m = buf.match(re); if (m) { finish(m); } };
-    const finish = (m) => { clearTimeout(t); process.stdin.off("data", on); done(m); };
+    const finish = (m) => { clearTimeout(t); process.stdin.off("data", on); done(m && Object.assign(m, { buf })); };
     const t = setTimeout(() => finish(null), ms);
     process.stdin.on("data", on);
     out.write(seq);
   });
 }
 async function probeTerminal() {
-  const env = process.env.AITS_IMAGES;   // sixel | blocks | off
+  const env = process.env.AITS_IMAGES;   // kitty | sixel | blocks | off
   process.stdin.setRawMode(true); process.stdin.resume();
-  const da = env ? null : await query("\x1b[c", /\x1b\[\?([\d;]*)c/);
+  // a kitty graphics query (a 1x1 image, a=q: answered "OK" by terminals that speak it, ignored by the rest), then the
+  // primary device attributes, which every terminal answers: so the reply to the first, if any, arrives before it
+  const da = env ? null : await query("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c", /\x1b\[\?([\d;]*)c/);
   const cell = await query("\x1b[16t", /\x1b\[6;(\d+);(\d+)t/);
   process.stdin.setRawMode(false); process.stdin.pause();
+  const kitty = env ? env === "kitty" : !!da && /\x1b_Gi=31;OK/.test(da.buf);
   const sixel = env ? env === "sixel" : !!da && da[1].split(";").includes("4");
-  return { images: env === "off" ? "off" : sixel ? "sixel" : "blocks", cellW: cell ? +cell[2] : 10, cellH: cell ? +cell[1] : 20 };
+  return { images: env === "off" ? "off" : kitty ? "kitty" : sixel ? "sixel" : "blocks", cellW: cell ? +cell[2] : 10, cellH: cell ? +cell[1] : 20 };
 }
 
 const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (write changes to disk, after asking) · /undo (take back the last turn)
@@ -210,10 +213,13 @@ export async function runTUI(o) {
     const rel = path.replace(/^\/work\//, "");
     if (term.images === "off" || !/\.png$/i.test(rel)) { screen.print(cyan(`  image: /work/${rel}`)); return; }
     try {
-      const img = decodePNG(await runner.readFile(`/${rel}`));
+      const png = await runner.readFile(`/${rel}`), img = decodePNG(png);
       const maxCols = Math.min(cols() - 4, 120), maxRows = Math.max(8, Math.floor((out.rows || 40) * 0.6));
       screen.print(cyan(`  image: /work/${rel}`) + dim(` (${img.w}×${img.h})`));
-      if (term.images === "sixel") screen.print("  " + toSixel(fit(img, maxCols * term.cellW, maxRows * term.cellH)));
+      if (term.images === "kitty") {   // the terminal scales it: pick the width in columns that fits both ways, never upscaling
+        const scale = Math.min(1, (maxCols * term.cellW) / img.w, (maxRows * term.cellH) / img.h);
+        screen.print("  " + toKitty(png, Math.max(1, Math.round((img.w * scale) / term.cellW))));
+      } else if (term.images === "sixel") screen.print("  " + toSixel(fit(img, maxCols * term.cellW, maxRows * term.cellH)));
       else screen.print(toHalfBlocks(fit(img, maxCols, maxRows * 2)).split("\n").map((l) => "  " + l).join("\n"));
     } catch (e) { screen.print(cyan(`  image: /work/${rel}`) + dim(` (not shown: ${e.message})`)); }
   }

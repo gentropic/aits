@@ -73,6 +73,18 @@ export function fit(img, maxW, maxH) {
 }
 
 /** Sixel with a fixed 6x7x6 colour cube (252 colours): fast, and fine for plots and maps. */
+/** Kitty graphics protocol (kitty, WezTerm, Ghostty, Konsole): the PNG itself, base64 in 4096-byte chunks, shown `cols`
+ *  terminal columns wide (the terminal scales it, keeping the aspect). q=2: no replies, or they'd land in the input. */
+export function toKitty(png, cols) {
+  const b64 = Buffer.from(png).toString("base64");
+  let out = "";
+  for (let i = 0; i < b64.length; i += 4096) {
+    const chunk = b64.slice(i, i + 4096), more = i + 4096 < b64.length ? 1 : 0;
+    out += i === 0 ? `\x1b_Ga=T,f=100,q=2,c=${cols},m=${more};${chunk}\x1b\\` : `\x1b_Gm=${more};${chunk}\x1b\\`;
+  }
+  return out;
+}
+
 export function toSixel({ w, h, rgb }) {
   const LV = [6, 7, 6], idx = new Uint8Array(w * h);
   const q = (v, n) => Math.min(n - 1, Math.round((v * (n - 1)) / 255));
