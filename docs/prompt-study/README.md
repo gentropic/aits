@@ -1,5 +1,7 @@
 # Prompt study, round 1 (2026-12-18)
 
+> **Round 2** (sandbox fixes, the short D-draft prompt, five missing-library tasks): [round2/README.md](round2/README.md).
+
 **Question:** how much system prompt does aits need? The current one is 1,620 characters (~430 tokens). Is a
 shorter one as good, and which rules actually earn their place?
 

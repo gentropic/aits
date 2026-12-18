@@ -18,7 +18,7 @@ models = sorted({r["model"] for r in rows}, key=lambda m: ["lfm3", "haiku"].inde
 prompts = sorted({r["prompt"] for r in rows})
 tasks = list(dict.fromkeys(r["task"] for r in rows))
 probes = {r["task"]: r["probes"] for r in rows}
-COL = {"A-current": "#4C72B0", "B-short": "#55A868", "C-tiny": "#C44E52", "D-none": "#8172B2"}
+COL = {"A-current": "#4C72B0", "B-short": "#55A868", "C-tiny": "#C44E52", "D-draft": "#DD8452", "D-none": "#8172B2"}
 col = lambda p: COL.get(p, "#999999")
 sel = lambda **k: [r for r in rows if all(r[a] == b for a, b in k.items())]
 mean = lambda xs: float(np.mean(xs)) if xs else float("nan")
@@ -37,15 +37,15 @@ for i, p in enumerate(prompts):
     for j, m in enumerate(models):
         rs = sel(model=m, prompt=p); k = sum(r["pass"] for r in rs); n = len(rs)
         a, b = wilson(k, n); y = k / n if n else np.nan
-        xs.append(j + (i - (len(prompts) - 1) / 2) * w); ys.append(y); lo.append(y - a); hi.append(b - y)
+        xs.append(j + (i - (len(prompts) - 1) / 2) * w); ys.append(y); lo.append(max(0.0, y - a)); hi.append(max(0.0, b - y))   # clamp: float error at 0/n and n/n
     ax.bar(xs, ys, w * 0.92, color=col(p), label=f"{p} ({sel(prompt=p)[0]['promptChars']} chars)")
     ax.errorbar(xs, ys, yerr=[lo, hi], fmt="none", ecolor="#333", capsize=3, lw=0.8)
 ax.set_xticks(range(len(models)), models); ax.set_ylim(0, 1.05); ax.set_ylabel("tasks passed")
-ax.set_title("Pass rate by prompt (all 8 tasks; bars = 95% Wilson interval)"); ax.legend(frameon=False, fontsize=8, loc="lower right")
+ax.set_title(f"Pass rate by prompt (all {len(tasks)} tasks; bars = 95% Wilson interval)"); ax.legend(frameon=False, fontsize=8, loc="lower right")
 fig.tight_layout(); fig.savefig(outdir / "fig-pass-overall.png"); plt.close(fig)
 
 # 2. per-task pass heatmap, one panel per model
-fig, axs = plt.subplots(1, len(models), figsize=(4.2 * len(models), 3.6), squeeze=False)
+fig, axs = plt.subplots(1, len(models), figsize=(4.2 * len(models), 1.6 + 0.3 * len(tasks)), squeeze=False)
 for ax, m in zip(axs[0], models):
     M = np.array([[mean([r["pass"] for r in sel(model=m, prompt=p, task=t)]) for p in prompts] for t in tasks])
     im = ax.imshow(M, cmap="RdYlGn", vmin=0, vmax=1, aspect="auto")
@@ -54,7 +54,7 @@ for ax, m in zip(axs[0], models):
         ax.text(b, a, "–" if np.isnan(v) else f"{round(v * n)}/{n}", ha="center", va="center", fontsize=8)
     ax.set_xticks(range(len(prompts)), [p.split("-")[0] for p in prompts]); ax.set_yticks(range(len(tasks)), [f"{t} ({probes[t]})" for t in tasks])
     ax.set_title(m)
-fig.suptitle("Passes per task (A current, B short, C tiny)"); fig.tight_layout(); fig.savefig(outdir / "fig-pass-tasks.png"); plt.close(fig)
+fig.suptitle("Passes per task (" + ", ".join(p.replace("-", " ") for p in prompts) + ")"); fig.tight_layout(); fig.savefig(outdir / "fig-pass-tasks.png"); plt.close(fig)
 
 # 3. steps and wall time on passed runs
 for metric, label, fname in (("steps", "steps (passed runs)", "fig-steps.png"), ("secs", "seconds (passed runs)", "fig-time.png")):
