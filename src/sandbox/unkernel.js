@@ -24,12 +24,14 @@ export { cacheDir };
 export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreutils", "findutils", "diffutils", "patch", "less", "file",
                          "py3-numpy", "py3-pillow", "git", "ripgrep", "sqlite", "graphviz", "tree", "nodejs",
                          "py3-matplotlib", "py3-pandas", "py3-scipy", "py3-seaborn",
+                         "py3-openpyxl", "py3-xlsxwriter", "py3-yaml", "py3-reportlab", "py3-scikit-learn",
                          "imagemagick", "imagemagick-jpeg", "imagemagick-webp"];
 const PYD = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "pyd.py"));
 const MCP_PY = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "mcp_helper.py"));   // `import mcp` in the sandbox
 const CURL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "curl.sh"));   // curl and wget: wrappers over fetch
 const WGET = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "wget.sh"));
 const MPL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "aits_mpl.py"));   // plt.show() saves to /work
+const MEM = 1536;   // MiB per machine; the root disk lives in it (scikit-learn did not fit in 1024)
 const LAYOUT = 5;   // bump when the snapshot's setup (not the packages or pyd) changes
 // the name carries everything that shapes the snapshot, so a change builds a new one and prepare() drops the old ones
 const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(MCP_PY).update(CURL).update(WGET).update(MPL).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
@@ -56,7 +58,7 @@ let distro;
 const getDistro = async () => (distro ??= await fetchDistro("alpine"));
 
 /** Build the snapshot once (needs the network; ~1-2 min); later calls return the cached path. */
-export async function prepare({ name = BASE, extra = [], memoryMiB = 1024, force = false, log = () => {} } = {}) {
+export async function prepare({ name = BASE, extra = [], memoryMiB = MEM, force = false, log = () => {} } = {}) {
   const path = snapPath(name);
   if (existsSync(path) && !force) return path;
   mkdirSync(cacheDir(), { recursive: true });
@@ -107,7 +109,7 @@ export async function prepare({ name = BASE, extra = [], memoryMiB = 1024, force
 
 // the decoded snapshot, once per process (~620 MB in memory; the daemon keeps it warm, unload() frees it)
 let cached = null;
-async function snapshot(name = BASE, memoryMiB = 1024) {
+async function snapshot(name = BASE, memoryMiB = MEM) {
   if (cached?.name !== name) cached = { name, snap: decodeSnapshot(readFileSync(await prepare({ name, memoryMiB }))) };
   return cached.snap;
 }
@@ -139,7 +141,7 @@ function hostDir(dir) {
 
 /** A session's sandbox. files: {path under /work: content}; commands: {name: fn} host commands; folder: a real directory
  *  shown as /work (read-only underneath, changes on top; overlay.js). Same interface as before machines became per-call. */
-export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands = {}, folder = null, mounts = [] } = {}) {
+export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands = {}, folder = null, mounts = [] } = {}) {
   // mounts: [{path, dir}] host folders mounted read-write in every call's machine (the project memory at /memory)
   const t0 = performance.now();
   const snap = await snapshot(name, memoryMiB);
