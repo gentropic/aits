@@ -50,7 +50,7 @@ case $hostpart in localhost|127.*|\[::1\]|0.0.0.0)
   case $hostpart in localhost|0.0.0.0) url=${url/:\/\/$hostpart/://127.0.0.1} ;; esac
   [ $head = 1 ] && { echo "curl (aits): -I isn't supported for local servers" >&2; exit 2; }
   if [ -n "$out" ] && [ "$out" != "-" ]; then busybox wget -q -O "$out" "$url" 2>/dev/null; else busybox wget -q -O - "$url" 2>/dev/null; fi
-  rc=$?; [ $rc = 0 ] || { [ $silent = 1 ] && [ $showerr = 0 ] || echo "curl (aits): couldn't get $url (is the server running in this same call?)" >&2; rc=7; }
+  rc=$?; [ $rc = 0 ] || { [ $silent = 1 ] && [ $showerr = 0 ] || echo "curl (aits): couldn't get $url (nothing answered: is the server up yet? ps and its log will say)" >&2; rc=7; }
   exit $rc ;;
 esac
 [ $head = 1 ] && args+=(--head)

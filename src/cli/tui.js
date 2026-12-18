@@ -130,10 +130,12 @@ const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (writ
           /memory (what aits remembers about this project; the coach updates it when you quit)
           /model [name] (switch the worker mid-session) · /save-task [name] (this session as a ladder task)
           !cmd (run a command in the sandbox; the agent sees it, /undo takes it back) · /sh (a shell in the sandbox)
+          /forward (/fw) [port | off [port]] (open a server running in the sandbox on this machine's 127.0.0.1)
           /exit (or /quit, /q, an empty line) · /help
 while it works: Esc stop after this step · c ask the coach · o show the last full output · s a shell in the machine of
           the step running now (you see its processes live) · Ctrl-C twice quits
-anything else you type is the next message to the model; ↑/↓ history, ←/→ Home/End, Ctrl-U/K/W, pastes keep their lines
+anything else you type is the next message to the model; ↑/↓ history, ←/→ Home/End, Ctrl-U/K/W, Tab completes commands,
+          pastes keep their lines
 your folder is /work, read-only underneath: nothing reaches the disk until you /apply (also offered at /exit)
 sessions are saved: aits --continue (latest in this folder), aits --resume [words] (any, from anywhere)`;
 
@@ -282,7 +284,50 @@ export async function runTUI(o) {
   const keysOn = () => input.busy(onKey);
   const keysOff = () => input.busy(null);
   // the next message (with history), when the agent waits; null = quit
-  const ask = async (prefill = "") => { const a = await input.readLine({ prompt: "› ", prefill }); return a === null ? null : a || null; };
+  // Tab: commands, then their arguments (model names; ports something listens on in the sandbox)
+  const COMMANDS = ["/apply", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
+  const fw = { ports: [], announced: new Set() };   // what listens in the kept machine (as of the last turn); ports already offered
+  const complete = (text) => {
+    if (/^\/\S*$/.test(text)) return COMMANDS.filter((c) => c.startsWith(text) && !c.includes(" ")).concat(text.startsWith("/diff") ? ["/diff all"] : []);
+    let m = text.match(/^\/model\s+(\S*)$/i);
+    if (m) return Object.keys(MODELS).map((n) => text.slice(0, text.length - m[1].length) + n);
+    m = text.match(/^\/(fw|forward)\s+(?:(off)\s+)?(\S*)$/i);
+    if (m) return [...fw.ports.map(String), ...(m[2] ? [] : ["off"])].map((x) => text.slice(0, text.length - m[3].length) + x);
+    return [];
+  };
+  const ask = async (prefill = "") => { const a = await input.readLine({ prompt: "› ", prefill, complete }); return a === null ? null : a || null; };
+  // after a turn: a server left running in the sandbox? offer it once (nothing opens unless the person asks)
+  async function offerForwards() {
+    try {
+      const { ports } = await runner.listening();
+      fw.ports = ports;
+      if (!ports.length) { fw.announced.clear(); return; }
+      const open = new Set((await runner.forwards()).map((f) => f.port));
+      const fresh = ports.filter((p) => !open.has(p) && !fw.announced.has(p));
+      for (const p of fresh) fw.announced.add(p);
+      if (fresh.length) screen.print(dim(`  listening in the sandbox: ${fresh.map((p) => `:${p}`).join(", ")} · /fw ${fresh[0]} to open it on this machine`));
+    } catch { }
+  }
+  async function forwardCmd(args) {
+    try {
+      if (!args.length) {
+        const list = await runner.forwards(), { ports } = await runner.listening();
+        fw.ports = ports;
+        if (list.length) for (const f of list) screen.print(`  ${green("open")} sandbox :${f.port} → ${bold(f.url)}`);
+        const rest = ports.filter((p) => !list.some((f) => f.port === p));
+        if (rest.length) screen.print(dim(`  listening, not open: ${rest.map((p) => `:${p}`).join(", ")} · /fw <port>`));
+        if (!list.length && !rest.length) screen.print(dim("  nothing listens in the sandbox (a server the agent starts with & keeps its machine, and shows up here)"));
+        return;
+      }
+      if (/^off$/i.test(args[0])) {
+        const closed = await runner.unforward(args[1] ?? null);
+        screen.print(dim(closed.length ? `  closed ${closed.map((p) => `:${p}`).join(", ")}` : "  nothing to close"));
+        return;
+      }
+      const f = await runner.forward(args[0]);
+      screen.print(`  ${green("open")} sandbox :${f.port} → ${bold(f.url)}` + dim("  (this machine only; closes when the server stops · /fw off to close now)"));
+    } catch (e) { screen.print(red(`  ${e.message}`)); }
+  }
   const question = async (q) => ((await input.readLine({ prompt: q, history: false })) || "").toLowerCase();
 
   const quit = async (code = 0) => {
@@ -395,7 +440,8 @@ export async function runTUI(o) {
       msg = null; continue;
     }
     if (/^\/sh$/i.test(msg)) { await shell(); msg = null; continue; }
-    if (msg.startsWith("!")) { const cmd = msg.slice(1).trim(); if (cmd) await bang(cmd); msg = null; continue; }
+    if (/^\/(fw|forward)(\s|$)/i.test(msg)) { await forwardCmd(msg.trim().split(/\s+/).slice(1)); msg = null; continue; }
+    if (msg.startsWith("!")) { const cmd = msg.slice(1).trim(); if (cmd) { await bang(cmd); await offerForwards(); } msg = null; continue; }
     if (/^\/memory$/i.test(msg)) { const idx = (await runner.memoryIndex()).trim(); screen.print(idx ? md(idx) : dim("  no project memory yet: it's written when a session ends (the coach curates it)")); msg = null; continue; }
     if (/^\/diff( all)?$/i.test(msg)) { folder ? showDiff(await runner.diff(), /all$/i.test(msg)) : screen.print(dim("  no folder mounted: /work is scratch")); msg = null; continue; }
     if (/^\/apply$/i.test(msg)) { if (folder) { const l = await runner.diff(); showDiff(l); await applyFlow(l); } else screen.print(dim("  no folder mounted")); msg = null; continue; }
@@ -403,6 +449,7 @@ export async function runTUI(o) {
     if (note) { msg += note; note = ""; }
     st.phase = "thinking"; st.interrupts = 0; screen.show(); keysOn();
     try { await runner.send(msg); } finally { keysOff(); }
+    await offerForwards();
     msg = null;
   }
   if (folder) {   // leaving with changes that never reached the disk: offer them once; declined ones stay in the session

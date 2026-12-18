@@ -11,6 +11,9 @@
 //     is KEPT and the next calls run in it, until nothing is left running (checked after each call, ~5 ms), 30 idle
 //     minutes pass, or the session closes. The call's output says so in one line. Files don't care either way: they
 //     live in the host-side file systems, mounted the same into any machine. (Option D, 2026-12-18.)
+//     A server in a kept machine can be FORWARDED to the person: box.forward(port) listens on the host's 127.0.0.1 (only)
+//     and pipes each connection into the guest's 127.0.0.1:<port> through unkernel's vm.connect (no guest network
+//     needed). Forwards close with the kept machine. The TUI's /forward (/fw) asks for one; nothing opens unasked.
 //   - a `py` run hands its file to the waiting Python, which runs it as __main__ in a forked child (no imports to pay:
 //     ~2-3 s for a plot instead of ~20); `python3 file.py` alone on an sh line goes the same way. The parent stays warm,
 //     so a kept machine serves every later py run the same way.
@@ -20,6 +23,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { createServer } from "node:net";
 import { OverlayFs } from "./overlay.js";
 import { manifestOf, restoreManifest } from "../core/store.js";
 import { cacheDir } from "./paths.js";
@@ -167,6 +171,8 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
   for (const [p, c] of Object.entries(files)) fs.writeFile(p.startsWith("/") ? p : `/${p}`, c);
   let cwd = "/work", spills = 0, closed = false, next = null, live = null;   // live: the machine of the call running now
   let kept = null, keptWhat = [], keptTimer = null, keepNote = null;        // kept: a machine with something left running
+  const forwards = new Map();   // guest port -> {server, hostPort}: the person's doors into the kept machine
+  const closeForwards = () => { for (const f of forwards.values()) try { f.server.close(); } catch { } forwards.clear(); };
   const changed = new Map();   // what changed under /work (relative paths): path -> "file" | "removed"
   let runChanged = new Set();  // /work paths written during the current call (for newImages)
   const note = (type, path, to) => {
@@ -180,11 +186,15 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
   const restore = () => createKernel({ distro, net, memoryMiB, restore: snap });
   await getDistro();
   const prewarm = () => { if (!closed && !next && !kept) next = restore().catch(() => null); };
-  const dropKept = () => {
-    if (!kept) return;
-    const vm = kept; kept = null; keptWhat = []; clearTimeout(keptTimer);
+  const dropKept = () => {   // returns a promise that settles once the machine has really ended (close() waits for it)
+    if (!kept) return Promise.resolve();
+    const vm = kept; kept = null; keptWhat = []; clearTimeout(keptTimer); closeForwards();
     try { vm.stop(); } catch { }
     prewarm();
+    // stop() records the exit at once; the kernel unwinds at its next suspension point (~20 ms). Exiting node before
+    // that trips a libuv assertion, so give it a moment.
+    return Promise.race([Promise.resolve(vm.exited).catch(() => {}), new Promise((r) => setTimeout(r, 1000))])
+      .then(() => new Promise((r) => setTimeout(r, 50)));
   };
   /** One machine for one job: the kept one if there is one, else restored (or the pre-restored one) with the three file
    *  systems mounted. Afterwards it's thrown away, unless `keep` and the job left something running: then it's kept. */
@@ -219,7 +229,7 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
         } catch { keepIt = false; if (reused) keepNote = { ended: true }; }
       }
       if (keepIt && !closed) { kept = vm; keptTimer = setTimeout(dropKept, KEEP_IDLE_MS); keptTimer.unref?.(); }
-      else { if (reused) { kept = null; keptWhat = []; } try { vm.stop(); } catch { } prewarm(); }
+      else { if (reused) { kept = null; keptWhat = []; closeForwards(); } try { vm.stop(); } catch { } prewarm(); }
     }
   }
   prewarm();
@@ -270,7 +280,11 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
           }
           // sh: start in the remembered directory; record where it ended (the trap runs on every exit)
           tmp.writeFile(`/.aits/run-${id}.sh`, `cd ${q(dir)} 2>/dev/null || cd /work\ntrap 'pwd > /tmp/.aits/cwd 2>/dev/null' EXIT\n${code}\n`);
-          const res = await vm.exec("/usr/bin/timeout", [String(timeoutS), "/bin/bash", `/tmp/.aits/run-${id}.sh`], opts);
+          // output to files in the machine, read back at the end: a process left running in the background (a server
+          // started with &) keeps a valid place to write. With the call's own pipe it would get EPIPE once the call ended,
+          // and python's http.server then drops every request it tries to log (LFM3's serve runs, 2026-12-18).
+          const res = await vm.exec("/bin/bash", ["-c", 'o=/run/aits/out-$2 e=/run/aits/err-$2; /usr/bin/timeout "$3" /bin/bash "$1" > "$o" 2> "$e" < /dev/null; ' +
+            'c=$?; cat "$o"; cat "$e" >&2; rm -f "$o" "$e"; exit $c', "sh", `/tmp/.aits/run-${id}.sh`, String(id), String(timeoutS)], opts);
           try { const d = Buffer.from(tmp.readFile("/.aits/cwd")).toString().trim(); if (d.startsWith("/") && !fixed) cwd = d; } catch { }
           return res;
         }, { keep: true });
@@ -359,9 +373,54 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
       home = new MemoryFs(); if (work.home) restoreManifest(home, work.home);
       cwd = work.cwd || "/work";
     },
+    /** TCP ports something listens on in the kept machine ([] if none kept). */
+    async listening() {
+      if (!kept) return [];
+      const r = await kept.exec("/bin/netstat", ["-ltn"]).catch(() => ({ stdout: "" }));
+      const ports = new Set();
+      for (const l of r.stdout.split("\n")) { const m = l.match(/^tcp6?\s+\d+\s+\d+\s+(\S+):(\d+)\s+\S+\s+LISTEN/); if (m) ports.add(+m[2]); }
+      return [...ports].sort((a, b) => a - b);
+    },
+    /** Open a door to the kept machine's 127.0.0.1:<port> on the host's 127.0.0.1. Returns {port, hostPort, url}. */
+    async forward(port) {
+      port = Number(port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`not a port: ${port}`);
+      if (!kept) throw new Error("nothing is running in the sandbox (a server started with & keeps its machine; then it can be forwarded)");
+      if (forwards.has(port)) { const f = forwards.get(port); return { port, hostPort: f.hostPort, url: `http://127.0.0.1:${f.hostPort}/` }; }
+      const vm = kept;
+      const server = createServer(async (sock) => {
+        sock.pause();
+        let gs;
+        try { gs = await vm.connect(port, { timeout: 5000 }); } catch { sock.destroy(); return; }
+        const w = gs.writable.getWriter();
+        sock.on("data", (d) => { sock.pause(); w.write(new Uint8Array(d)).then(() => sock.resume(), () => sock.destroy()); });
+        sock.on("end", () => { w.close().catch(() => {}); });
+        sock.on("error", () => { gs.close().catch(() => {}); });
+        sock.on("close", () => { gs.close().catch(() => {}); });
+        sock.resume();
+        try {
+          for await (const chunk of gs.readable) if (!sock.write(chunk)) await new Promise((res) => sock.once("drain", res));
+        } catch { }
+        sock.end();
+      });
+      // a memorable host port when it's free (40000 + the guest port's last four digits), else any
+      const listen = (p) => new Promise((res, rej) => { server.once("error", rej); server.listen(p, "127.0.0.1", () => { server.removeListener("error", rej); res(); }); });
+      try { await listen(40000 + (port % 10000)); } catch { await listen(0); }
+      const hostPort = server.address().port;
+      forwards.set(port, { server, hostPort });
+      return { port, hostPort, url: `http://127.0.0.1:${hostPort}/` };
+    },
+    /** Close a door (or all of them). Returns the guest ports closed. */
+    unforward(port = null) {
+      const which = port == null ? [...forwards.keys()] : [Number(port)].filter((p) => forwards.has(p));
+      for (const p of which) { try { forwards.get(p).server.close(); } catch { } forwards.delete(p); }
+      return which;
+    },
+    /** The open doors: [{port, hostPort, url}]. */
+    forwards() { return [...forwards].map(([port, f]) => ({ port, hostPort: f.hostPort, url: `http://127.0.0.1:${f.hostPort}/` })); },
     /** What a kept machine still runs (null: none kept, each call gets a fresh machine). */
     get kept() { return kept ? [...keptWhat] : null; },
-    async close() { closed = true; dropKept(); const vm = next ? await next : null; next = null; try { vm?.stop(); } catch { } },
+    async close() { closed = true; const ended = dropKept(); const vm = next ? await next : null; next = null; try { vm?.stop(); } catch { } await ended; },
   };
   const openMs = performance.now() - t0;
   return box;

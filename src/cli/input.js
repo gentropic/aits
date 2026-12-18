@@ -3,6 +3,8 @@
 // arrived in the gaps.) While the agent works, keys go to a handler (Esc, c, o, y/n); when it waits, readLine() edits:
 //   ←/→ Home/End (Ctrl-A/E)  Backspace/Delete  Ctrl-U/K (kill to start/end)  Ctrl-W (word)  ↑/↓ history
 //   Enter submits · Ctrl-C clears the line (on an empty line: quit) · Ctrl-D on an empty line: quit
+//   Tab completes (readLine's `complete`: the line -> candidate lines): one candidate fills in, several fill in what
+//   they share, and a second Tab lists them
 //   pasted text (bracketed paste) keeps its newlines, shown as ↵, sent as one message
 // History: ~/.local/share/aits/history, one JSON string per line, the last 500, shared by every session.
 import readline from "node:readline";
@@ -49,11 +51,11 @@ export class Input {
   busy(fn) { this.busyKey = fn; }
 
   /** Edit one line. Resolves with the text (trimmed; "" for an empty line), or null on Ctrl-C/Ctrl-D on an empty line. */
-  readLine({ prompt = "› ", prefill = "", history = true } = {}) {
+  readLine({ prompt = "› ", prefill = "", history = true, complete = null } = {}) {
     this.busyKey = null;
     return new Promise((resolve) => {
       this.line = { prompt, buf: [...prefill], cur: [...prefill].length, hist: history ? [...this.history, ""] : null, hi: history ? this.history.length : 0,
-                    pasting: false, resolve, useHistory: history };
+                    pasting: false, resolve, useHistory: history, complete, lastTab: null };
       this.#draw();
     });
   }
@@ -78,9 +80,33 @@ export class Input {
     this.out.write(`\r\x1b[2K\x1b[1m${l.prompt}\x1b[0m${shown}\r\x1b[${promptW + l.cur - start}C`);
   }
 
+  /** Tab: complete the text before the cursor. */
+  #complete() {
+    const l = this.line;
+    if (!l.complete) return;
+    const before = l.buf.slice(0, l.cur).join("");
+    const cands = [...new Set((l.complete(before) || []).filter((c) => c.startsWith(before)))];
+    if (!cands.length) return;
+    let common = cands[0];
+    for (const c of cands) while (!c.startsWith(common)) common = common.slice(0, -1);
+    if (cands.length === 1) common = cands[0].endsWith(" ") ? cands[0] : cands[0] + " ";
+    if (common.length > before.length) {
+      const add = [...common.slice(before.length)];
+      l.buf.splice(l.cur, 0, ...add); l.cur += add.length; l.lastTab = null;
+    } else if (cands.length > 1) {
+      if (l.lastTab === before) {   // second Tab on the same text: show the choices, then the line again
+        const shown = cands.map((c) => c.slice(c.lastIndexOf(" ", before.length - 1) + 1).trim());
+        this.out.write("\r\n\x1b[2m  " + shown.join("   ") + "\x1b[0m\r\n");
+      }
+      l.lastTab = before;
+    }
+    this.#draw();
+  }
+
   #key(str, key) {
     if (!this.line) { this.busyKey?.(str, key); return; }
     const l = this.line;
+    if (key.name !== "tab") l.lastTab = null;
     if (key.name === "paste-start") { l.pasting = true; return; }
     if (key.name === "paste-end") { l.pasting = false; this.#draw(); return; }
     if (l.pasting) {   // inside a paste: everything is text, Enter included
@@ -96,6 +122,7 @@ export class Input {
       if (!l.buf.length) { this.line = null; this.out.write("\r\n"); l.resolve(null); return; }
       l.buf.splice(l.cur, 1);
     } else if (key.name === "return" || key.name === "enter") { this.#submit(l.buf.join("").trim()); return; }
+    else if (key.name === "tab" && !key.shift) { this.#complete(); return; }
     else if (key.name === "backspace") { if (l.cur > 0) { l.buf.splice(l.cur - 1, 1); l.cur--; } }
     else if (key.name === "delete") l.buf.splice(l.cur, 1);
     else if (key.name === "left") l.cur = Math.max(0, l.cur - 1);

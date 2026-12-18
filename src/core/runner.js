@@ -174,6 +174,11 @@ export class Runner {
       }),
     };
   }
+  /** /forward: doors from this machine's 127.0.0.1 into a server in the kept sandbox machine (see box.forward). */
+  forward(port) { return this.session.box.forward(port); }
+  unforward(port = null) { return this.session.box.unforward(port); }
+  forwards() { return this.session.box.forwards(); }
+  async listening() { return { ports: await this.session.box.listening(), kept: this.session.box.kept }; }
   async waitIdle() { while (this.busy) await new Promise((r) => setTimeout(r, 200)); }
   coach() { return this.session.coach(); }
 

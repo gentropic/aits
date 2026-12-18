@@ -105,6 +105,10 @@ export class RemoteRunner {
     };
   }
   bang(cmd) { return this.#call("bang", cmd); }
+  forward(port) { return this.#call("forward", port); }
+  unforward(port = null) { return this.#call("unforward", port); }
+  forwards() { return this.#call("forwards"); }
+  listening() { return this.#call("listening"); }
   #call(method, ...args) { return this.conn.request("call", { sid: this.id, method, args }); }
   send(text) { return this.#call("send", text); }
   interrupt() { return this.#call("interrupt"); }
