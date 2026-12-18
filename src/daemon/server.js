@@ -19,7 +19,7 @@ const VERSION = codeVersion();
 const LOG = join(dataDir(), "aitsd.log");
 const log = (m) => { try { mkdirSync(dataDir(), { recursive: true }); appendFileSync(LOG, `${new Date().toISOString()} ${m}\n`); } catch { } };
 const FLM_IDLE_MS = 15 * 60_000;
-const RUNNER_METHODS = new Set(["send", "interrupt", "coach", "approve", "state", "recap", "undo", "diff", "pendingSummary", "apply", "readFile", "copyOut",
+const RUNNER_METHODS = new Set(["send", "bang", "interrupt", "coach", "approve", "state", "recap", "undo", "diff", "pendingSummary", "apply", "readFile", "copyOut",
                                 "curateMemory", "memoryIndex", "setModel", "saveTask"]);
 
 const finished = new Map();   // sid -> {result, diff, pending} of background runs that already closed (for `wait`)
@@ -167,6 +167,22 @@ async function handle(sock, msg, state) {
       if (Buffer.isBuffer(r)) r = { base64: r.toString("base64") };
       return reply(r ?? null);
     }
+    // /sh: a pty in the session's sandbox; bytes go both ways as base64 (sh.data / sh.end events to this client only)
+    case "sh.open": {
+      const e = live.get(msg.sid);
+      if (!e) return send(sock, { rid, ok: false, error: "session not live" });
+      const sh = await e.runner.openShell({ cols: msg.cols, rows: msg.rows, liveOnly: !!msg.liveOnly });
+      const shid = ++state.shellIds;
+      state.shells.set(shid, sh);
+      reply({ shid, attached: sh.attached });
+      sh.onData((d) => send(sock, { sid: msg.sid, event: { type: "sh.data", shid, data: Buffer.from(d).toString("base64") } }));
+      sh.ended.then((r) => r, (err) => ({ code: null, how: "error", error: err.message, changed: [] }))
+        .then((r) => { state.shells.delete(shid); send(sock, { sid: msg.sid, event: { type: "sh.end", shid, ...r } }); });
+      return;
+    }
+    case "sh.in": state.shells.get(msg.shid)?.write(Buffer.from(msg.data || "", "base64")); return;
+    case "sh.resize": state.shells.get(msg.shid)?.resize(msg.cols, msg.rows); return;
+    case "sh.close": state.shells.get(msg.shid)?.close(); return;
     case "list":
       return reply([...live.values()].map((e) => ({ ...e.runner.state(), bg: e.bg, clients: e.clients.size })));
     case "status":
@@ -199,9 +215,12 @@ export async function main() {
   let token = null;   // written only once the pipe is ours: a second aitsd that loses the race must not replace it
   await prepare({ log });
   const server = net.createServer((sock) => {
-    const state = { authed: false, get token() { return token; } };
+    const state = { authed: false, get token() { return token; }, shells: new Map(), shellIds: 0 };
     lines(sock, (msg) => handle(sock, msg, state).catch((e) => send(sock, { rid: msg.rid, ok: false, error: String(e.message || e) })));
-    sock.on("close", () => { for (const e of live.values()) if (e.clients.delete(sock)) closeIfUnused(e); });
+    sock.on("close", () => {
+      for (const sh of state.shells.values()) sh.close();   // a client that went away takes its shells with it
+      for (const e of live.values()) if (e.clients.delete(sock)) closeIfUnused(e);
+    });
     sock.on("error", () => {});
   });
   if (process.platform !== "win32" && existsSync(path)) rmSync(path);

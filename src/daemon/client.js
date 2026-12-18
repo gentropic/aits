@@ -77,8 +77,34 @@ export async function ensureDaemon({ waitMs = 30_000 } = {}) {
 export class RemoteRunner {
   constructor(conn, info, onEvent) {
     this.conn = conn; this.info = info; this.id = info.id;
-    conn.handlers.set(info.id, (ev) => onEvent?.(ev));
+    this.shells = new Map();   // shid -> {fns, early, end}
+    conn.handlers.set(info.id, (ev) => {
+      if (ev.type === "sh.data" || ev.type === "sh.end") return this.#shellEvent(ev);
+      onEvent?.(ev);
+    });
   }
+  #shell(shid) { let s = this.shells.get(shid); if (!s) this.shells.set(shid, s = { fns: [], early: [], end: null, ended: null }); return s; }
+  #shellEvent(ev) {
+    const s = this.#shell(ev.shid);
+    if (ev.type === "sh.data") { const b = Buffer.from(ev.data, "base64"); if (s.fns.length) for (const f of s.fns) f(b); else s.early.push(b); }
+    else { const { type, shid, ...r } = ev; if (s.end) s.end(r); else s.result = r; this.shells.delete(ev.shid); }
+  }
+  /** /sh over the pipe: the same shape as Runner.openShell. */
+  async openShell({ cols = 80, rows = 24, liveOnly = false } = {}) {
+    const { shid, attached } = await this.conn.request("sh.open", { sid: this.id, cols, rows, liveOnly });
+    const s = this.#shell(shid);
+    const ended = new Promise((res) => { if (s.result) res(s.result); else s.end = res; });
+    const raw = (msg) => send(this.conn.sock, { rid: 0, ...msg, shid });
+    return {
+      attached,
+      onData(fn) { s.fns.push(fn); for (const c of s.early.splice(0)) fn(c); },
+      write: (data) => raw({ op: "sh.in", data: Buffer.from(data).toString("base64") }),
+      resize: (c, r) => raw({ op: "sh.resize", cols: c, rows: r }),
+      close: () => raw({ op: "sh.close" }),
+      ended,
+    };
+  }
+  bang(cmd) { return this.#call("bang", cmd); }
   #call(method, ...args) { return this.conn.request("call", { sid: this.id, method, args }); }
   send(text) { return this.#call("send", text); }
   interrupt() { return this.#call("interrupt"); }

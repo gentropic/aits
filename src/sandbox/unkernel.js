@@ -142,7 +142,7 @@ export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands
   let fs = folder ? new OverlayFs(folder) : new MemoryFs();
   let tmp = new MemoryFs(), home = new MemoryFs();
   for (const [p, c] of Object.entries(files)) fs.writeFile(p.startsWith("/") ? p : `/${p}`, c);
-  let cwd = "/work", spills = 0, closed = false, next = null;
+  let cwd = "/work", spills = 0, closed = false, next = null, live = null;   // live: the machine of the call running now
   const changed = new Map();   // what changed under /work (relative paths): path -> "file" | "removed"
   let runChanged = new Set();  // /work paths written during the current call (for newImages)
   const note = (type, path, to) => {
@@ -164,8 +164,9 @@ export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands
       await vm.mount("/work", fs); await vm.mount("/tmp", tmp); await vm.mount("/home/user", home);
       for (const m of mounts) await vm.mount(m.path, nodeFs(m.dir));   // the mount points exist in the snapshot (/memory)
       for (const [cmd, fn] of Object.entries(commands)) await vm.addCommand(cmd, fn);
+      live = vm;
       return await job(vm);
-    } finally { try { vm.stop(); } catch { } prewarm(); }
+    } finally { if (live === vm) live = null; try { vm.stop(); } catch { } prewarm(); }
   }
   prewarm();
   if (next) await next.then((vm) => { next = Promise.resolve(vm); });   // openMs includes the first restore
@@ -225,6 +226,33 @@ export async function open({ name = BASE, memoryMiB = 1024, files = {}, commands
       const spill = `/work/.out/${id}`;
       fs.writeFile(`/.out/${id}`, full);
       return { exitCode: r.exitCode, output: clip(full, spill), full, spill, ms: performance.now() - t, timedOut: r.exitCode === 124 };
+    },
+    /** An interactive shell for the person (/sh): a pty in the machine of the call running now, if there is one (so you
+     *  see the agent's processes live), else in a machine of its own with the same files, held until the shell ends.
+     *  Returns {pty, attached, ended: Promise<{code, changed: [paths under /work]}>}. In the live machine the shell
+     *  ends with the call (the machine stops). */
+    async shell({ cols = 80, rows = 24, liveOnly = false } = {}) {
+      if (liveOnly && !live) throw new Error("nothing is running in the sandbox right now");
+      const env = { ...ENV, TERM: "xterm-256color", PS1: "\\[\\e[2m\\]sandbox\\[\\e[0m\\] \\w \\$ ", HISTFILE: "/home/user/.bash_history" };
+      const touched = new Set();   // /work paths the shell created, wrote, removed or renamed
+      const watch = fs.onChange(({ path, to }) => { for (const x of [path, to]) if (x && !x.startsWith("/.out")) touched.add(x); });
+      const diff = () => [...touched].sort();
+      const spawn = (vm) => vm.spawn("/bin/bash", ["--norc", "-i"], { cols, rows, cwd, env });
+      if (live) {
+        const pty = await spawn(live);
+        const ended = pty.ended.then((e) => e, () => ({ type: "lost" })).then((e) => { watch(); return { code: e.code ?? null, how: e.type, changed: diff() }; });
+        return { pty, attached: true, ended };
+      }
+      let gotPty;
+      const ptyP = new Promise((res, rej) => { gotPty = { res, rej }; });
+      const ended = withMachine(async (vm) => {
+        let pty;
+        try { pty = await spawn(vm); } catch (e) { gotPty.rej(e); throw e; }
+        gotPty.res(pty);
+        return pty.ended.then((e) => e, () => ({ type: "lost" }));
+      }).then((e) => { watch(); return { code: e?.code ?? null, how: e?.type, changed: diff() }; }, (e) => { watch(); throw e; });
+      ended.catch(() => {});
+      return { pty: await ptyP, attached: false, ended };
     },
     /** Read a file (the session's file systems directly; anything else from a machine). */
     async read(p) {

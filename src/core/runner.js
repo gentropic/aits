@@ -145,6 +145,35 @@ export class Runner {
     return res;
   }
   interrupt() { this.session.interrupt(); }
+
+  /** `!cmd`: the person runs a command in the sandbox; its own turn (checkpointed, so /undo takes it back). */
+  async bang(cmd) {
+    const r = await this.session.personRun(cmd);
+    this.store?.checkpoint(this.session.state.turns, this.session.checkpoint());
+    return r;
+  }
+
+  /** `/sh`: an interactive shell in the sandbox (see box.shell). Returns {attached, onData(fn), write, resize, close, ended};
+   *  ended resolves with {code, changed} after the agent got a note about the changed files (if any). */
+  async openShell({ cols = 80, rows = 24, liveOnly = false } = {}) {
+    const { pty, attached, ended } = await this.session.box.shell({ cols, rows, liveOnly });
+    const fns = [], early = [];
+    (async () => {   // pump the pty: keep reading, or the guest program blocks
+      try { for await (const chunk of pty.output) { if (fns.length) for (const f of fns) f(chunk); else early.push(chunk); } } catch { }
+    })();
+    return {
+      attached,
+      onData(fn) { fns.push(fn); for (const c of early.splice(0)) fn(c); },
+      write: (data) => pty.write(data).catch(() => {}),
+      resize: (c, r) => { try { pty.resize(c, r); } catch { } },
+      close: () => pty.close().catch(() => {}),
+      ended: ended.then((r) => {
+        // a note for the agent only between turns: during a run the files it changed show up in its own results
+        if (!this.busy && this.session.noteShell(r.changed)) this.store?.checkpoint(this.session.state.turns, this.session.checkpoint());
+        return r;
+      }),
+    };
+  }
   async waitIdle() { while (this.busy) await new Promise((r) => setTimeout(r, 200)); }
   coach() { return this.session.coach(); }
 
@@ -156,7 +185,7 @@ export class Runner {
 
   recap() {
     const cp = this.store.load(), t = cp?.transcript || [];
-    const lastUser = [...t].reverse().find((x) => x.role === "user" && !/^\[(aits|coach)\]/.test(x.content));
+    const lastUser = [...t].reverse().find((x) => x.role === "user" && !x._bang && !/^\[(aits|coach)\]/.test(x.content));
     const lastSaid = [...t].reverse().find((x) => x.role === "assistant" && x.content?.trim());
     return { title: this.meta.title, anchor: this.meta.anchor, turns: this.meta.turns, updated: this.meta.updated,
              lastUser: stripNote(lastUser?.content), lastSaid: lastSaid?.content || "" };
@@ -168,7 +197,8 @@ export class Runner {
     if (!n) return { error: "nothing to undo" };
     const prev = this.store.load(n - 1);
     if (!prev) return { error: `turn ${n - 1} isn't saved` };
-    const said = this.session.transcript[prev.transcript.length]?.content || "";
+    const m = this.session.transcript[prev.transcript.length];
+    const said = m?._bang ? (m._bang === "/sh" ? "" : `!${m._bang}`) : m?.content || "";   // a ! turn comes back as !cmd
     await this.session.restoreTo(prev);
     this.store.truncate(n - 1);
     return { turn: n, said: stripNote(said), appliedStays: (this.meta.appliedTurn ?? -1) >= n };

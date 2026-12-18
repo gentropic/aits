@@ -41,6 +41,10 @@ export class Input {
     this.inp.pause();
   }
 
+  /** Hand the raw terminal to someone else (/sh): keys stop being decoded here; resume() takes them back. */
+  pause() { this.paused = true; this.out.write("\x1b[?2004l"); this.inp.off("keypress", this.onKey); }
+  resume() { if (!this.paused) return; this.paused = false; if (this.inp.isTTY) this.inp.setRawMode(true); this.inp.resume(); this.inp.on("keypress", this.onKey); this.out.write("\x1b[?2004h"); }
+
   /** While the agent works: every key goes to fn(str, key). */
   busy(fn) { this.busyKey = fn; }
 

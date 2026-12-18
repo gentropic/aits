@@ -18,7 +18,7 @@ export function view(transcript, { maskBefore = 0 } = {}) {
       content = `[output of step ${m._step} masked: ${lines} lines, exit ${m._exit}${m._spill ? `; full text in ${m._spill}` : ""}]`;
     }
     if (m._ledger) content = `${content}\n\n---\n${m._ledger}`;
-    const { _step, _full, _exit, _spill, _ledger, ...rest } = m;
+    const { _step, _full, _exit, _spill, _ledger, _bang, ...rest } = m;
     return { ...rest, content };
   });
 }

@@ -44,12 +44,16 @@ const cut = (s, w) => (visible(s).length <= w ? s : visible(s).slice(0, Math.max
 // ---------------------------------------------------------------- the screen: scrollback + one status line
 const screen = {
   status: "", live: false,
+  held: null,   // while the person is in /sh: what the agent printed meanwhile, shown afterwards
   /** Print lines above the status line. */
   print(text = "") {
+    if (this.held) { this.held.push(text); return; }
     out.write("\r\x1b[2K" + text.replace(/\n/g, "\x1b[K\n") + "\n");
     if (this.live) out.write(cut(this.status, cols() - 1));
   },
-  setStatus(s) { this.status = s; if (this.live) out.write("\r\x1b[2K" + cut(s, cols() - 1)); },
+  hold() { this.held = []; },
+  release() { const h = this.held || []; this.held = null; for (const t of h) this.print(t); },
+  setStatus(s) { this.status = s; if (this.held) return; if (this.live) out.write("\r\x1b[2K" + cut(s, cols() - 1)); },
   show() { this.live = true; out.write("\r\x1b[2K" + cut(this.status, cols() - 1)); },
   hide() { this.live = false; out.write("\r\x1b[2K"); },
 };
@@ -125,8 +129,10 @@ async function probeTerminal() {
 const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (write changes to disk, after asking) · /undo (take back the last turn)
           /memory (what aits remembers about this project; the coach updates it when you quit)
           /model [name] (switch the worker mid-session) · /save-task [name] (this session as a ladder task)
+          !cmd (run a command in the sandbox; the agent sees it, /undo takes it back) · /sh (a shell in the sandbox)
           /exit (or /quit, /q, an empty line) · /help
-while it works: Esc stop after this step · c ask the coach · o show the last full output · Ctrl-C twice quits
+while it works: Esc stop after this step · c ask the coach · o show the last full output · s a shell in the machine of
+          the step running now (you see its processes live) · Ctrl-C twice quits
 anything else you type is the next message to the model; ↑/↓ history, ←/→ Home/End, Ctrl-U/K/W, pastes keep their lines
 your folder is /work, read-only underneath: nothing reaches the disk until you /apply (also offered at /exit)
 sessions are saved: aits --continue (latest in this folder), aits --resume [words] (any, from anywhere)`;
@@ -224,7 +230,47 @@ export async function runTUI(o) {
     if (key.name === "escape") { screen.print(yellow("  stopping after this step")); runner.interrupt(); }
     else if (str === "c") runner.coach();
     else if (str === "o") showFullOutput();
+    else if (str === "s") { if (st.phase.startsWith("running")) shell({ liveOnly: true }); else screen.print(dim("  nothing is running in the sandbox right now (the model is thinking); press s during a step, or /sh when it waits")); }
   };
+  // /sh (and s while a step runs): the terminal goes straight to a bash in the sandbox until it exits (or Ctrl-])
+  let inShell = false;
+  async function shell({ liveOnly = false } = {}) {
+    if (inShell) return;
+    inShell = true;
+    const wasLive = screen.live;
+    let sh;
+    try { sh = await runner.openShell({ cols: out.columns || 80, rows: out.rows || 24, liveOnly }); }
+    catch (e) { screen.print(red(`  no shell: ${e.message}`)); inShell = false; return; }
+    if (liveOnly && !sh.attached) { await sh.close(); inShell = false; screen.print(dim("  the step finished before the shell opened")); return; }
+    screen.hide(); screen.hold();
+    out.write(dim(`── a shell in the sandbox${sh.attached ? ": the machine of the step running now (it goes away when the step ends)" : ""} · exit or Ctrl-] to leave ──`) + "\r\n");
+    input.pause();
+    const onData = (d) => { const b = Buffer.isBuffer(d) ? d : Buffer.from(d); if (b.includes(0x1d)) { sh.close(); return; } sh.write(b); };
+    const onResize = () => sh.resize(out.columns, out.rows);
+    process.stdin.on("data", onData); out.on("resize", onResize);
+    sh.onData((d) => out.write(d));
+    let r = {};
+    try { r = await sh.ended; } catch (e) { r = { error: e.message }; }
+    process.stdin.off("data", onData); out.off("resize", onResize);
+    input.resume();
+    out.write("\x1b[0m\r\n");
+    const why = r.how === "lost" && sh.attached ? "the step ended, and its machine with it" : r.error ? `ended: ${r.error}` : "";
+    out.write(dim(`── back in aits${why ? ` (${why})` : ""}${r.changed?.length ? ` · you changed ${r.changed.length} file${r.changed.length === 1 ? "" : "s"}${sh.attached ? "" : "; the agent is told"}` : ""} ──`) + "\n");
+    screen.release(); if (wasLive) screen.show();
+    inShell = false;
+  }
+  // !cmd: one command in the sandbox, shown like an agent step; it becomes a turn the agent sees
+  async function bang(cmd) {
+    screen.print(cyan("▸ !") + " " + highlight(cmd, "sh"));
+    try {
+      const r = await runner.bang(cmd);
+      const body = String(r.output || "").replace(/\n?\[exit -?\d+\]\s*$/, "");
+      screen.print((r.exit === 0 ? dim : red)(`  exit ${r.exit ?? "?"} · ${r.ms} ms`));
+      if (body.trim()) screen.print(block(body, o.verbose ? 60 : 20, "  │ ", (l) => l));
+      st.lastSpill = r.spill;
+      for (const p of r.images || []) await showImage(p);
+    } catch (e) { screen.print(red(`  ${e.message}`)); }
+  }
   async function showFullOutput() {
     if (!st.lastSpill) { screen.print(dim("  no output yet")); return; }
     try { screen.print(dim(`── ${st.lastSpill} ──`) + "\n" + (await runner.readFile(st.lastSpill)).toString("utf8") + dim("\n── end ──")); }
@@ -348,6 +394,8 @@ export async function runTUI(o) {
       catch (e) { screen.print(red(`  ${e.message}`)); }
       msg = null; continue;
     }
+    if (/^\/sh$/i.test(msg)) { await shell(); msg = null; continue; }
+    if (msg.startsWith("!")) { const cmd = msg.slice(1).trim(); if (cmd) await bang(cmd); msg = null; continue; }
     if (/^\/memory$/i.test(msg)) { const idx = (await runner.memoryIndex()).trim(); screen.print(idx ? md(idx) : dim("  no project memory yet: it's written when a session ends (the coach curates it)")); msg = null; continue; }
     if (/^\/diff( all)?$/i.test(msg)) { folder ? showDiff(await runner.diff(), /all$/i.test(msg)) : screen.print(dim("  no folder mounted: /work is scratch")); msg = null; continue; }
     if (/^\/apply$/i.test(msg)) { if (folder) { const l = await runner.diff(); showDiff(l); await applyFlow(l); } else screen.print(dim("  no folder mounted")); msg = null; continue; }

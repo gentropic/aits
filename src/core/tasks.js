@@ -29,7 +29,7 @@ const slug = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(
 /** Save a Runner's session as a task. Returns {name, dir, files, messages}. */
 export function saveTaskFrom(runner, { name = "", check = "" } = {}) {
   const s = runner.session, t = s.transcript;
-  const messages = t.filter((m) => m.role === "user" && !/^\[(aits|coach)\]/.test(m.content)).map((m) => m.content);
+  const messages = t.filter((m) => m.role === "user" && !m._bang && !/^\[(aits|coach)\]/.test(m.content)).map((m) => m.content);   // ! turns aren't messages
   if (!messages.length) throw new Error("nothing to save: no messages yet");
   let files;
   if (runner.folder) files = folderFiles(runner.folder);                  // the folder (applied changes included, if any)

@@ -113,6 +113,26 @@ export class Session {
     return this.#loop();
   }
 
+  /** The person ran a command in the sandbox (`!cmd` in the TUI): a machine like the agent's (same files, same working
+   *  directory), and a turn of its own in the conversation, so the agent knows and /undo takes it back. */
+  async personRun(cmd) {
+    if (this.state.busy) throw new Error("busy: wait for the agent, or stop it first");
+    const r = await this.box.run(cmd, "sh");
+    this.state.turns++;
+    this.transcript.push({ role: "user", content: `[the person ran this in the sandbox]\n$ ${cmd}\n${r.output}\n[exit ${r.exitCode}]`, _bang: cmd });
+    const images = await this.box.newImages().catch(() => []);
+    return { exit: r.exitCode, output: r.output, spill: r.spill, ms: Math.round(r.ms), images };
+  }
+
+  /** After the person's /sh: a note for the agent when files changed (a turn of its own). Returns true if noted. */
+  noteShell(changed) {
+    if (!changed?.length) return false;
+    const list = changed.slice(0, 30).map((p) => p.replace(/^\//, "")).join(", ") + (changed.length > 30 ? ` and ${changed.length - 30} more` : "");
+    this.state.turns++;
+    this.transcript.push({ role: "user", content: `[the person used a shell in the sandbox and changed: ${list}]`, _bang: "/sh" });
+    return true;
+  }
+
   /** Stop after the current model call or tool step. */
   interrupt() { this.interrupted = true; this.ac?.abort(); }
 
