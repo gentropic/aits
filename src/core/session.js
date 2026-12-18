@@ -14,22 +14,12 @@ import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
 import { coachHint } from "./coach.js";
 import { resultText } from "./mcp.js";
 
-const SYSTEM = `You work in a Linux sandbox (Alpine, cwd /work) through tools:
-run (execute a sh or py script), edit (replace an exact string in a file), write (create a file), done (finish).
-Installed: bash, GNU tools, jq, git, rg (ripgrep), sqlite3, dot (graphviz), tree, node, and python3 with its standard
-library plus numpy, pandas, scipy, matplotlib and Pillow (PIL); nothing else. There is NO network: pip, npm install,
-apk, apt and downloads all fail, so never try to install anything; use what is there. The one way out is "fetch URL" (like curl -sL: the body
-on stdout, so "fetch URL > file" saves it; "fetch --text URL" gives a web page as plain text). Every fetch asks the
-person first, so say why you need it. In py runs numpy, pandas,
-scipy and matplotlib are pre-loaded, so importing them is instant there (prefer py runs for Python work).
-Each call runs in a fresh machine: files you write persist (in /work, /tmp and ~), and the working directory carries
-over between sh calls, but nothing keeps running between calls (no background processes) and variables don't carry over.
-Images: a PNG or JPEG you save under /work is shown to the person in their terminal right away, so to show an
-image or a plot, just save it (plt.savefig("/work/name.png"), or Image.fromarray(a).save(...)); plt.show() shows
-nothing. You can't see images yourself.
-Work in small verified steps: look before you change things, run what you wrote, read errors carefully.
-Long outputs are cut and saved to a file: grep or head that file instead of printing everything again.
-When the task is complete, call done with a short summary and the result.`;
+// D-draft from the prompt study (docs/prompt-study/round2): best for LFM3, equal for Haiku, a quarter of the old
+// prompt's length. The inventory lists what the sandbox really has (keep it in step with unkernel.js PACKAGES).
+const SYSTEM = `You work in an Alpine Linux sandbox (cwd /work). Installed: bash, GNU tools, jq, git, rg, sqlite3, dot, tree, node,
+ImageMagick, and python3 with numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, openpyxl, XlsxWriter, PyYAML,
+reportlab and Pillow; nothing can be installed. curl and wget reach the internet (the person approves each new site).
+Images saved under /work are shown to the person. Call done with a short summary when finished.`;
 
 /** Write a message to a host command's stderr; returns {} (spread into the command's result). */
 async function say(call, text) { try { const w = call.stderr.getWriter(); await w.write(text); w.releaseLock(); } catch { } return {}; }
