@@ -70,10 +70,33 @@ function highlight(code, lang) {
 const md = (t) => NO_COLOR ? t : t.replace(/\*\*([^*]+)\*\*/g, (_, x) => bold(x)).replace(/`([^`\n]+)`/g, (_, x) => cyan(x))
   .replace(/^(#{1,4}) (.*)$/gm, (_, h, x) => bold(x));
 
+/** Hard-wrap one line at w visible columns, keeping colours across the break (an open SGR is closed and reopened). */
+function wrapAnsi(s, w) {
+  const rows = [], esc = /\x1b\[[0-9;]*m/y;
+  let row = "", vis = 0, open = "";
+  for (let i = 0; i < s.length;) {
+    esc.lastIndex = i;
+    const m = esc.exec(s);
+    if (m) { row += m[0]; open = m[0] === "\x1b[0m" ? "" : open + m[0]; i += m[0].length; continue; }
+    if (vis >= w) { rows.push(row + (open ? "\x1b[0m" : "")); row = open; vis = 0; }
+    const ch = String.fromCodePoint(s.codePointAt(i));
+    row += ch; vis++; i += ch.length;
+  }
+  rows.push(row);
+  return rows;
+}
+
+/** A preview block: long lines wrap (continuations marked ↪), at most n screen rows, then a count of what's left. */
 function block(text, n, indent = "  ", colour = (s) => s) {
-  const lines = String(text).replace(/\s+$/, "").split("\n"), w = blockW() - indent.length - 1;
-  const shown = lines.slice(0, n).map((l) => indent + colour(cut(l, w)));
-  if (lines.length > n) shown.push(indent + dim(`[+${lines.length - n} lines]`));
+  const lines = String(text).replace(/\s+$/, "").split("\n"), w = Math.max(20, blockW() - indent.length - 3);
+  const shown = [];
+  let used = 0;
+  for (; used < lines.length && shown.length < n; used++) {
+    const rows = wrapAnsi(colour(lines[used]), w);
+    rows.forEach((r, i) => { if (shown.length < n) shown.push(indent + (i ? dim("↪ ") : "") + r); });
+  }
+  const left = lines.length - used;
+  if (left > 0) shown.push(indent + dim(`[+${left} lines]`));
   return shown.join("\n");
 }
 
