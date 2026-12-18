@@ -7,8 +7,13 @@
 //   - files persist everywhere the agent can write: /work (the person's folder through an overlay, or scratch), /tmp and
 //     /home/user (host-side MemoryFs per session; /var/tmp is a link to /tmp). All three are checkpointed.
 //   - nothing else does: no processes, no shell state. The working directory is remembered between sh calls.
-//   - a `py` run hands its file to the waiting Python, which runs it as __main__ (no imports to pay: ~2-3 s for a plot
-//     instead of ~20); `python3 file.py` alone on an sh line goes the same way.
+//   - EXCEPT when a call leaves something running (a server started with &, nohup, a background job): then that machine
+//     is KEPT and the next calls run in it, until nothing is left running (checked after each call, ~5 ms), 30 idle
+//     minutes pass, or the session closes. The call's output says so in one line. Files don't care either way: they
+//     live in the host-side file systems, mounted the same into any machine. (Option D, 2026-12-18.)
+//   - a `py` run hands its file to the waiting Python, which runs it as __main__ in a forked child (no imports to pay:
+//     ~2-3 s for a plot instead of ~20); `python3 file.py` alone on an sh line goes the same way. The parent stays warm,
+//     so a kept machine serves every later py run the same way.
 // Network closed (DNS refused too); prepare() opens it only to the Alpine mirror. Full outputs spill to /work/.out/N.
 import { createKernel, fetchDistro, directBackend, policyBackend, encodeSnapshot, decodeSnapshot, MemoryFs, nodeFs } from "unkernel";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -42,6 +47,18 @@ const ENV = { PYTHONPATH: "/work:/opt/aits/lib", PYTHONDONTWRITEBYTECODE: "1", P
               OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1",
               PATH: "/run/kw/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" };   // /run/kw/bin: unkernel puts host commands (fetch) there
 const TMP_KEEP_BYTES = 64 << 20;   // files in /tmp or ~ bigger than this aren't stored in checkpoints
+const KEEP_IDLE_MS = 30 * 60_000;  // a kept machine (something left running) goes after this long without a call
+
+// What a freshly restored machine runs (kernel threads aside): unkernel's helpers and the warm Python. Learnt from the
+// first machine of this process; whatever else is alive after a call was left running by it.
+let BASELINE = null;
+async function procs(vm) {
+  const r = await vm.exec("/bin/ps", ["-o", "pid,ppid,stat,args"]);
+  return r.stdout.split("\n").slice(1).map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/)).filter(Boolean)
+    .map(([, pid, ppid, stat, args]) => ({ pid: +pid, ppid: +ppid, stat, args }))
+    .filter((p) => !p.args.startsWith("[") && !p.stat.startsWith("Z") && !p.args.startsWith("/bin/ps "));
+}
+async function leftovers(vm) { return (await procs(vm)).filter((p) => !BASELINE.has(p.args)); }
 
 const snapPath = (name) => join(cacheDir(), `${name}.snap`);
 
@@ -149,6 +166,7 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
   let tmp = new MemoryFs(), home = new MemoryFs();
   for (const [p, c] of Object.entries(files)) fs.writeFile(p.startsWith("/") ? p : `/${p}`, c);
   let cwd = "/work", spills = 0, closed = false, next = null, live = null;   // live: the machine of the call running now
+  let kept = null, keptWhat = [], keptTimer = null, keepNote = null;        // kept: a machine with something left running
   const changed = new Map();   // what changed under /work (relative paths): path -> "file" | "removed"
   let runChanged = new Set();  // /work paths written during the current call (for newImages)
   const note = (type, path, to) => {
@@ -161,18 +179,48 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
 
   const restore = () => createKernel({ distro, net, memoryMiB, restore: snap });
   await getDistro();
-  const prewarm = () => { if (!closed && !next) next = restore().catch(() => null); };
-  /** One machine for one job: restored (or the pre-restored one), the three file systems mounted, then thrown away. */
-  async function withMachine(job) {
-    let vm = next ? await next : null; next = null;
-    if (!vm) vm = await restore();
+  const prewarm = () => { if (!closed && !next && !kept) next = restore().catch(() => null); };
+  const dropKept = () => {
+    if (!kept) return;
+    const vm = kept; kept = null; keptWhat = []; clearTimeout(keptTimer);
+    try { vm.stop(); } catch { }
+    prewarm();
+  };
+  /** One machine for one job: the kept one if there is one, else restored (or the pre-restored one) with the three file
+   *  systems mounted. Afterwards it's thrown away, unless `keep` and the job left something running: then it's kept. */
+  async function withMachine(job, { keep = false } = {}) {
+    let vm, reused = false;
+    if (kept) { vm = kept; reused = true; clearTimeout(keptTimer); }
+    else {
+      vm = next ? await next : null; next = null;
+      if (!vm) vm = await restore();
+    }
+    let keepIt = reused;
     try {
-      await vm.mount("/work", fs); await vm.mount("/tmp", tmp); await vm.mount("/home/user", home);
-      for (const m of mounts) await vm.mount(m.path, nodeFs(m.dir));   // the mount points exist in the snapshot (/memory)
-      for (const [cmd, fn] of Object.entries(commands)) await vm.addCommand(cmd, fn);
+      if (!reused) {
+        await vm.mount("/work", fs); await vm.mount("/tmp", tmp); await vm.mount("/home/user", home);
+        for (const m of mounts) await vm.mount(m.path, nodeFs(m.dir));   // the mount points exist in the snapshot (/memory)
+        for (const [cmd, fn] of Object.entries(commands)) await vm.addCommand(cmd, fn);
+        if (!BASELINE) BASELINE = new Set((await procs(vm)).map((p) => p.args));
+      }
       live = vm;
       return await job(vm);
-    } finally { if (live === vm) live = null; try { vm.stop(); } catch { } prewarm(); }
+    } finally {
+      if (live === vm) live = null;
+      if (keep) {
+        try {
+          const extra = await leftovers(vm);
+          keepIt = extra.length > 0;
+          // a forked subshell carries our script's name (`( ... ) &`): say what it is instead
+          const names = [...new Set(extra.map((p) => /^\/bin\/bash \/tmp\/\.aits\/run-\d+\.sh$/.test(p.args) ? "a background shell job" : p.args))];
+          if (keepIt && !reused) keepNote = { started: names };
+          else if (!keepIt && reused) keepNote = { ended: true };
+          keptWhat = names;
+        } catch { keepIt = false; if (reused) keepNote = { ended: true }; }
+      }
+      if (keepIt && !closed) { kept = vm; keptTimer = setTimeout(dropKept, KEEP_IDLE_MS); keptTimer.unref?.(); }
+      else { if (reused) { kept = null; keptWhat = []; } try { vm.stop(); } catch { } prewarm(); }
+    }
   }
   prewarm();
   if (next) await next.then((vm) => { next = Promise.resolve(vm); });   // openMs includes the first restore
@@ -225,13 +273,17 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
           const res = await vm.exec("/usr/bin/timeout", [String(timeoutS), "/bin/bash", `/tmp/.aits/run-${id}.sh`], opts);
           try { const d = Buffer.from(tmp.readFile("/.aits/cwd")).toString().trim(); if (d.startsWith("/") && !fixed) cwd = d; } catch { }
           return res;
-        });
+        }, { keep: true });
       } catch (e) { r = { exitCode: null, stdout: "", stderr: String(e.message || e) }; }
       for (const f of [`/.aits/run-${id}.py`, `/.aits/run-${id}.sh`]) try { tmp.rm(f, { force: true }); } catch { }
-      const full = (r.stdout || "") + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "");
+      let full = (r.stdout || "") + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "");
+      const k = keepNote; keepNote = null;   // tell the model (and the person) when the machine starts or stops being kept
+      if (k?.started) full += `${full ? "\n" : ""}[still running after this call, so this machine is kept for the next ones: ${k.started.join("; ").slice(0, 200)}]`;
+      else if (k?.ended) full += `${full ? "\n" : ""}[nothing is running any more: each call gets a fresh machine again]`;
       const spill = `/work/.out/${id}`;
       fs.writeFile(`/.out/${id}`, full);
-      return { exitCode: r.exitCode, output: clip(full, spill), full, spill, ms: performance.now() - t, timedOut: r.exitCode === 124 };
+      return { exitCode: r.exitCode, output: clip(full, spill), full, spill, ms: performance.now() - t, timedOut: r.exitCode === 124,
+               kept: kept ? [...keptWhat] : null };
     },
     /** An interactive shell for the person (/sh): a pty in the machine of the call running now, if there is one (so you
      *  see the agent's processes live), else in a machine of its own with the same files, held until the shell ends.
@@ -244,8 +296,8 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
       const watch = fs.onChange(({ path, to }) => { for (const x of [path, to]) if (x && !x.startsWith("/.out")) touched.add(x); });
       const diff = () => [...touched].sort();
       const spawn = (vm) => vm.spawn("/bin/bash", ["--norc", "-i"], { cols, rows, cwd, env });
-      if (live) {
-        const pty = await spawn(live);
+      if (live || kept) {   // the call running now, or the kept machine: see the agent's processes live
+        const pty = await spawn(live || kept);
         const ended = pty.ended.then((e) => e, () => ({ type: "lost" })).then((e) => { watch(); return { code: e.code ?? null, how: e.type, changed: diff() }; });
         return { pty, attached: true, ended };
       }
@@ -296,6 +348,7 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
     },
     /** Go back to (or resume from) a workState(). The next call's machine simply mounts the restored file systems. */
     async replaceWork(work) {
+      dropKept();   // its processes belong to the state we're leaving
       const upper = new MemoryFs();
       restoreManifest(upper, work.manifest);
       const nextFs = work.kind === "overlay" ? new OverlayFs(folder || work.folder, { ...work, upper }) : upper;
@@ -306,7 +359,9 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
       home = new MemoryFs(); if (work.home) restoreManifest(home, work.home);
       cwd = work.cwd || "/work";
     },
-    async close() { closed = true; const vm = next ? await next : null; next = null; try { vm?.stop(); } catch { } },
+    /** What a kept machine still runs (null: none kept, each call gets a fresh machine). */
+    get kept() { return kept ? [...keptWhat] : null; },
+    async close() { closed = true; dropKept(); const vm = next ? await next : null; next = null; try { vm?.stop(); } catch { } },
   };
   const openMs = performance.now() - t0;
   return box;

@@ -12,7 +12,7 @@ console.log("  next call      ", await sh("pwd"));
 console.log("export doesn't   ", await sh("export FOO=1"), "|", await sh("echo ${FOO:-unset}"));
 console.log("/tmp persists    ", await sh("echo kept > /tmp/t.txt"), "|", await sh("cat /tmp/t.txt /var/tmp/t.txt"));
 console.log("~ persists       ", await sh("echo hi > ~/note"), "|", await sh("cat ~/note"));
-console.log("bg dies          ", await sh("(sleep 30; echo late > /tmp/late) & echo started"), "|", await sh("pgrep sleep || echo none; ls /tmp"));
+console.log("bg kept (D)      ", await sh("(sleep 30; echo late > /tmp/late) & echo started"), "|", await sh("pgrep sleep || echo none; ls /tmp"));
 console.log("py warm          ", await sh("import matplotlib.pyplot as plt, numpy as np\nplt.plot(np.arange(5)); plt.savefig('/work/p.png'); print('plot', np.random.randint(1000))", "py"));
 console.log("  images         ", JSON.stringify(await box.newImages()));
 console.log("py random again  ", await sh("import numpy as np; print(np.random.randint(1000))", "py"));
