@@ -335,7 +335,18 @@ export class Session {
   /** The built-in host commands. fetch: the one way out of the closed network, one approved URL at a time. Like
    *  `curl -sL`: the body goes to stdout (save it with `> file` inside the machine), a status line to stderr. */
   #builtins() {
-    const parse = (args) => ({ url: args.find((x) => /^https?:\/\//i.test(x)) || args.find((x) => !x.startsWith("-")) || "", text: args.includes("--text") });
+    // fetch [--text] [--head] [-H 'Name: value']... URL   (curl and wget in the sandbox are wrappers over this)
+    const parse = (args) => {
+      const o = { url: "", text: false, head: false, headers: {} };
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "--text") o.text = true;
+        else if (a === "--head") o.head = true;
+        else if (a === "-H" && i + 1 < args.length) { const h = args[++i], c = h.indexOf(":"); if (c > 0) o.headers[h.slice(0, c).trim()] = h.slice(c + 1).trim(); }
+        else if (!a.startsWith("-") && !o.url) o.url = a;
+      }
+      return o;
+    };
     const host = (u) => { try { return new URL(u).host; } catch { return ""; } };
     return {
       fetch: {
@@ -343,9 +354,22 @@ export class Session {
         key: (call) => host(parse(call.args).url),
         describe: (call) => `fetch ${parse(call.args).url}`,
         fn: async (call) => {
-          const { url, text } = parse(call.args);
-          if (!/^https?:\/\//i.test(url)) throw new Error("usage: fetch [--text] URL   (http/https; save with: fetch URL > file)");
-          const r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(60_000), headers: { "User-Agent": "aits-fetch/0.1" } });
+          const { url, text, head, headers } = parse(call.args);
+          if (!/^https?:\/\//i.test(url)) throw new Error("usage: fetch [--text] [--head] [-H 'Name: value'] URL   (http/https; save with: fetch URL > file)");
+          let r;
+          try {
+            r = await fetch(url, { method: head ? "HEAD" : "GET", redirect: "follow", signal: AbortSignal.timeout(60_000),
+                                   headers: { "User-Agent": "aits-fetch/0.1", ...headers } });
+          } catch (e) {   // a quiet message + curl's exit codes, never a thrown host error (unkernel prints those in the terminal)
+            const code = e.cause?.code || e.name || "";
+            const why = /ENOTFOUND|EAI_AGAIN/.test(code) ? "couldn't resolve the host" : /Timeout|Abort/.test(code) ? "timed out after 60 s"
+              : /ECONNREFUSED/.test(code) ? "connection refused" : `${e.message}${code ? ` (${code})` : ""}`;
+            return { exitCode: /resolve/.test(why) ? 6 : /timed out/.test(why) ? 28 : 7, ...(await say(call, `fetch: ${url}: ${why}\n`)) };
+          }
+          if (head) {   // like curl -I: the status line and headers on stdout
+            const lines = [`HTTP ${r.status} ${r.statusText}`, ...[...r.headers].map(([k, v]) => `${k}: ${v}`)];
+            return { exitCode: r.ok ? 0 : 22, ...(await out(call, lines.join("\r\n") + "\r\n\r\n")) };
+          }
           const type = r.headers.get("content-type") || "";
           const buf = Buffer.from(await r.arrayBuffer());
           if (buf.length > 50 << 20) throw new Error(`${buf.length} bytes: over the 50 MB fetch limit`);

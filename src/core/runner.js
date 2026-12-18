@@ -54,7 +54,8 @@ export class Runner {
       check: this.o.check, maxSteps: this.o.maxSteps || 40, logFile: this.o.log, interactive: this.o.interactive !== false,
       // fetch & co.: ask the person in the TUI; plain mode only with --yes; background and MCP runs can't ask
       approve: this.o.bg ? "refuse" : this.o.interactive === false ? (this.o.yes ? "yes" : "refuse") : "ask",
-      restore: cp || undefined, systemExtra: this.#systemExtra(), mounts: [{ path: "/memory", dir: this.memDir }], mcp: this.mcp,
+      // o.system replaces the built-in prompt; o.bare drops the extras (folder note, AGENTS.md, memory, MCP): the prompt study
+      restore: cp || undefined, system: this.o.system, systemExtra: this.o.bare ? "" : this.#systemExtra(), mounts: [{ path: "/memory", dir: this.memDir }], mcp: this.mcp,
       gate: (model, role) => this.#gate(model, role), on: (ev) => this.#onEvent(ev),
     });
     this.workerSpent = this.session.state.cost; this.coachSpent = this.session.state.coachCost;

@@ -23,12 +23,15 @@ export { cacheDir };
 // numpy + Pillow, then git/ripgrep/sqlite/graphviz/tree/node, then matplotlib/pandas/scipy (all measured 2026-12-17)
 export const PACKAGES = ["bash", "python3", "jq", "grep", "sed", "gawk", "coreutils", "findutils", "diffutils", "patch", "less", "file",
                          "py3-numpy", "py3-pillow", "git", "ripgrep", "sqlite", "graphviz", "tree", "nodejs",
-                         "py3-matplotlib", "py3-pandas", "py3-scipy"];
+                         "py3-matplotlib", "py3-pandas", "py3-scipy",
+                         "imagemagick", "imagemagick-jpeg", "imagemagick-webp"];
 const PYD = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "pyd.py"));
 const MCP_PY = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "mcp_helper.py"));   // `import mcp` in the sandbox
+const CURL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "curl.sh"));   // curl and wget: wrappers over fetch
+const WGET = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "wget.sh"));
 const LAYOUT = 4;   // bump when the snapshot's setup (not the packages or pyd) changes
 // the name carries everything that shapes the snapshot, so a change builds a new one and prepare() drops the old ones
-const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(MCP_PY).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
+const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(MCP_PY).update(CURL).update(WGET).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
 const MIRROR = "dl-cdn.alpinelinux.org";
 const ENV = { PYTHONPATH: "/work:/opt/aits/lib", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user",
               MPLBACKEND: "Agg",                    // matplotlib writes files only; plt.show() can't look for a display
@@ -80,6 +83,9 @@ export async function prepare({ name = BASE, extra = [], memoryMiB = 1024, force
       "mkfifo /run/aits/req /run/aits/done && chown -R user /run/aits /var/cache/aits-mpl && echo ok", PYD);
     if (!/ok/.test(setup.stdout)) throw new Error(`snapshot setup failed: ${setup.stderr}`);
     await root("mkdir -p /opt/aits/lib && cat > /opt/aits/lib/mcp.py", MCP_PY);
+    // curl and wget go through the host's approved fetch (busybox's wget would just fail on the closed network)
+    await root("cat > /usr/local/bin/curl && chmod 755 /usr/local/bin/curl", CURL);
+    await root("cat > /usr/local/bin/wget && chmod 755 /usr/local/bin/wget", WGET);
     // the warm Python: started in the background, saved into the snapshot once its imports are done
     await vm.exec("/bin/sh", ["-c", "nohup /usr/bin/python3 /opt/aits/pyd.py > /run/aits/pyd.log 2>&1 &"], { env: ENV, cwd: "/" });
     const t0 = Date.now();
