@@ -13,6 +13,7 @@ RUN = "/run/aits"
 import numpy, pandas, scipy, scipy.stats, scipy.optimize, scipy.interpolate, scipy.signal  # noqa: E401,F401
 import matplotlib, matplotlib.pyplot  # noqa: E401,F401
 import PIL.Image  # noqa: F401
+import seaborn  # noqa: F401
 # draw (and throw away) one figure: loads the font manager and the Agg renderer now, so a real plot starts warm
 _fig = matplotlib.pyplot.figure(); _fig.gca().plot([0, 1], [0, 1]); _fig.gca().set_title("warm"); _fig.canvas.draw()
 matplotlib.pyplot.close("all")

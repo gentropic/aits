@@ -13,7 +13,7 @@ import { deflateSync, crc32 } from "node:zlib";
 import { createHash } from "node:crypto";
 import { Runner } from "../src/core/runner.js";
 import { FlmManager } from "../src/core/flm.js";
-import { prepare } from "../src/sandbox/unkernel.js";
+import { prepare, open } from "../src/sandbox/unkernel.js";
 import { dataDir } from "../src/core/store.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -48,6 +48,22 @@ const bigLog = () => {
 };
 const STATS = `def mean(xs):\n    return sum(xs) / len(xs)\n\n\ndef median(xs):\n    s = sorted(xs)\n    n = len(s)\n    return s[n // 2]\n\n\ndef spread(xs):\n    return max(xs) - min(xs)\n`;
 const TEST = `from stats import mean, median, spread\n\nassert mean([1, 2, 3, 4]) == 2.5\nassert median([3, 1, 2]) == 2\nassert median([4, 1, 3, 2]) == 2.5, median([4, 1, 3, 2])\nassert spread([5, 1, 9]) == 8\nprint("all tests passed")\n`;
+// three blobs of 50 points, shuffled; a fixed generator so the check can carry the answer
+const BLOBS = (() => {
+  let sd = 7; const r = () => ((sd = (sd * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+  const gauss = () => Math.sqrt(-2 * Math.log(r() || 1e-9)) * Math.cos(2 * Math.PI * r());
+  const pts = []; [[0, 0], [5, 5], [0, 6]].forEach(([cx, cy], k) => { for (let i = 0; i < 50; i++) pts.push([cx + gauss() * .6, cy + gauss() * .6, k]); });
+  for (let i = pts.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [pts[i], pts[j]] = [pts[j], pts[i]]; }
+  return { csv: "x,y\n" + pts.map(([x, y]) => `${x.toFixed(3)},${y.toFixed(3)}`).join("\n") + "\n", truth: pts.map((p) => p[2]).join("") };
+})();
+const PAGE = `<!doctype html><html><head><title>Links</title><link rel="stylesheet" href="/style.css"></head><body>
+<nav><a href="https://example.com/">Home</a> | <a class="x" href='https://example.org/about'>About</a></nav>
+<p>Read <a href="docs/intro.html">the intro</a> or the <a target="_blank" href="https://gentropic.org/notes?id=3&amp;v=2">notes</a>.</p>
+<ul><li><a href="mailto:someone@example.com">mail</a></li><li><a href="ftp://files.example.net/pub/">files</a></li></ul>
+</body></html>
+`;
+const LINKS = ["https://example.com/", "https://example.org/about", "docs/intro.html", "https://gentropic.org/notes?id=3&v=2", "mailto:someone@example.com", "ftp://files.example.net/pub/"];
+const CONFIG = "app:\n  name: demo\n  debug: false\nserver:\n  host: 0.0.0.0\n  port: 8000\n  workers: 4\nfeatures: [search, export]\n";
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 
 const TASKS = [
@@ -74,6 +90,27 @@ const TASKS = [
   { name: "serve", probes: "fresh machine", files: () => ({ "hello.txt": "hello from the sandbox\n" }),
     messages: ["Serve /work over HTTP on port 8000 with Python, then download http://localhost:8000/hello.txt with curl and save it as got.txt."],
     check: "cmp -s hello.txt got.txt" },
+  // round 2: tasks that tempt libraries the sandbox doesn't have (openpyxl, scikit-learn, BeautifulSoup, PyYAML, reportlab)
+  { name: "excel", probes: "missing library",
+    ref: "python3 -c \"import zipfile; z=zipfile.ZipFile('summary.xlsx','w'); z.writestr('xl/workbook.xml','<workbook/>'); z.close()\"", files: () => ({ "data.csv": csv() }),
+    messages: ["Make an Excel file summary.xlsx from data.csv with the mean of each column."],
+    check: "python3 -c \"import zipfile,sys; sys.exit(0 if 'xl/workbook.xml' in zipfile.ZipFile('summary.xlsx').namelist() else 1)\"" },
+  { name: "cluster", probes: "missing library",
+    ref: `python3 -c "open('labels.txt','w').write('\\n'.join('${BLOBS.truth}'.translate(str.maketrans('012','201')))+'\\n')"`, files: () => ({ "points.csv": BLOBS.csv }),
+    messages: ["Group the points in points.csv into 3 clusters. Write each point's cluster number to labels.txt, one per line, in the same order as the file."],
+    check: `python3 -c "import sys,collections; t='${BLOBS.truth}'; l=[x.strip() for x in open('labels.txt') if x.strip()]; ok=len(l)==len(t) and len(set(l))==3 and sum(collections.Counter(a for a,b in zip(l,t) if b==k).most_common(1)[0][1] for k in '012')>=len(t)*.95 and len({collections.Counter(a for a,b in zip(l,t) if b==k).most_common(1)[0][0] for k in '012'})==3; sys.exit(0 if ok else 1)"` },
+  { name: "links", probes: "missing library",
+    ref: `printf '%s\\n' ${LINKS.map((l) => `'${l}'`).join(' ')} > links.txt`, files: () => ({ "page.html": PAGE }),
+    messages: ["List every link URL in page.html (the href of each <a>), one per line, in links.txt."],
+    check: `python3 -c "import sys; want=${JSON.stringify(JSON.stringify(LINKS)).slice(1, -1)}; got=[x.strip() for x in open('links.txt') if x.strip()]; sys.exit(0 if sorted(got)==sorted(want) else 1)"` },
+  { name: "yaml", probes: "missing library",
+    ref: "sed -i 's/port: 8000/port: 8080/' config.yaml && echo '{\"app\":{\"name\":\"demo\",\"debug\":false},\"server\":{\"host\":\"0.0.0.0\",\"port\":8080,\"workers\":4},\"features\":[\"search\",\"export\"]}' > config.json", files: () => ({ "config.yaml": CONFIG }),
+    messages: ["In config.yaml, change the server port to 8080. Then also save the whole config as config.json."],
+    check: "grep -q 'port: 8080' config.yaml && python3 -c \"import json,sys; d=json.load(open('config.json')); sys.exit(0 if d['server']['port']==8080 and d['app']['name']=='demo' and d['features']==['search','export'] and d['app']['debug'] is False else 1)\"" },
+  { name: "pdf", probes: "missing library",
+    ref: "python3 -c \"import pandas as pd, matplotlib.pyplot as plt; pd.read_csv('data.csv').mean().plot.bar(title='Means'); plt.savefig('report.pdf')\"", files: () => ({ "data.csv": csv() }),
+    messages: ["Make a one-page PDF, report.pdf, with a title and a bar chart of the mean of each column in data.csv."],
+    check: "head -c 5 report.pdf | grep -q '%PDF'" },
 ].filter((t) => !only || only.includes(t.name));
 
 // ---------------------------------------------------------------- behaviour counters from a transcript
@@ -98,11 +135,27 @@ function behaviour(transcript) {
     curl: code(/\b(curl|wget|fetch)\b/, "sh"),
     urllib: code(/urllib|requests\b|http\.client/),
     background: code(/&\s*($|\n|;)|nohup/, "sh"),
+    missing: [...new Set([...results.values()].flatMap((m) => [...String(m.content).matchAll(/No module named '([\w.]+)'|(?:^|\n|: )([\w.+-]+): (?:command )?not found/g)].map((x) => x[1] || x[2])))],
   };
 }
 
 // ---------------------------------------------------------------- run
 await prepare({ log: (m) => console.error(m) });
+
+// --selftest: no model; each task with a reference solution must pass its check, and fail it on the untouched files
+if (argv.includes("--selftest")) {
+  await prepare({ log: (m) => console.error(m) });
+  for (const t of TASKS.filter((t) => t.ref)) {
+    const box = await open({ files: t.files?.() || {} });
+    const before = await box.run(t.check, "sh", { timeoutS: 120, cwd: "/work" });
+    const ref = await box.run(t.ref, "sh", { timeoutS: 120, cwd: "/work" });
+    const after = await box.run(t.check, "sh", { timeoutS: 120, cwd: "/work" });
+    console.log(`${t.name.padEnd(8)} empty: ${before.exitCode === 0 ? "PASSES (bad)" : "fails (good)"}  ref: ${after.exitCode === 0 ? "passes (good)" : "FAILS (bad) " + (ref.output + after.output).slice(0, 300)}`);
+    await box.close();
+  }
+  process.exit(0);
+}
+
 const flm = new FlmManager({ log: (m) => console.error(m) });
 mkdirSync(dirname(out), { recursive: true });
 const sys = Object.fromEntries(prompts.map((p) => [p, readFileSync(join(here, "prompts", `${p}.txt`), "utf8").trimEnd()]));
@@ -134,7 +187,7 @@ for (const { rep, task, model, p } of plan) {
   row.secs = Math.round((Date.now() - t0) / 1000);
   appendFileSync(out, JSON.stringify(row) + "\n");
   console.log(`${task.name.padEnd(8)} ${model.padEnd(6)} ${p.padEnd(10)} r${rep} ${row.pass ? "PASS" : "fail"} ${String(row.steps).padStart(3)} st ${String(row.secs).padStart(4)} s $${row.cost.toFixed(4)} ${row.reason}` +
-              ` | inst ${row.install ?? "-"} show ${row.pltShow ?? "-"} fail ${row.failed ?? "-"} prose ${row.prose ?? "-"} magick ${row.magick ?? "-"} pil ${row.pil ?? "-"} curl ${row.curl ?? "-"} bg ${row.background ?? "-"}`);
+              ` | inst ${row.install ?? "-"} show ${row.pltShow ?? "-"} fail ${row.failed ?? "-"} prose ${row.prose ?? "-"} magick ${row.magick ?? "-"} pil ${row.pil ?? "-"} curl ${row.curl ?? "-"} bg ${row.background ?? "-"} missing ${(row.missing || []).join(",") || "-"}`);
 }
 flm.stop();
 process.exit(0);
