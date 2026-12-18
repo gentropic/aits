@@ -40,6 +40,9 @@ def serve(req):
     importlib.invalidate_caches()
     sys.path_importer_cache.clear()
     sys.path[:0] = [os.path.dirname(os.path.abspath(req["file"])), "/work", "/opt/aits/lib"]
+    import site   # packages pip installed into ~/.local since this process started (it has to look again)
+    if os.path.isdir(site.getusersitepackages()):
+        site.addsitedir(site.getusersitepackages())
     sys.argv = req.get("argv") or [req["file"]]
     code = 0
     if not os.path.exists(req["file"]):   # what python3 itself says

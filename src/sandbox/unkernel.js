@@ -40,16 +40,18 @@ const MCP_PY = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "mcp_h
 const CURL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "curl.sh"));   // curl and wget: wrappers over fetch
 const WGET = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "wget.sh"));
 const MPL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "aits_mpl.py"));   // plt.show() saves to /work
+const PIP = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "aits_pip.py"));   // pip through the host (pipget)
+const STUBS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "stubs.sh"));    // apt, apt-get, apk, sudo
 const MEM = 1536;   // MiB per machine; the root disk lives in it (scikit-learn did not fit in 1024)
 const LAYOUT = 5;   // bump when the snapshot's setup (not the packages or pyd) changes
 // the name carries everything that shapes the snapshot, so a change builds a new one and prepare() drops the old ones
-const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(MCP_PY).update(CURL).update(WGET).update(MPL).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
+const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(MCP_PY).update(CURL).update(WGET).update(MPL).update(PIP).update(STUBS).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
 const MIRROR = "dl-cdn.alpinelinux.org";
 const ENV = { PYTHONPATH: "/work:/opt/aits/lib", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user",
               MPLBACKEND: "module://aits_mpl",      // Agg, but plt.show() saves the figures into /work (aits_mpl.py)
               MPLCONFIGDIR: "/var/cache/aits-mpl",  // its font cache, built into the snapshot (home is a mount, empty at first)
               OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1",
-              PATH: "/run/kw/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" };   // /run/kw/bin: unkernel puts host commands (fetch) there
+              PATH: "/run/kw/bin:/home/user/.local/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" };   // ~/.local/bin: pip's scripts   // /run/kw/bin: unkernel puts host commands (fetch) there
 const TMP_KEEP_BYTES = 64 << 20;   // files in /tmp or ~ bigger than this aren't stored in checkpoints
 const KEEP_IDLE_MS = 30 * 60_000;  // a kept machine (something left running) goes after this long without a call
 
@@ -108,6 +110,14 @@ export async function prepare({ name = BASE, extra = [], memoryMiB = MEM, force 
     if (!/ok/.test(setup.stdout)) throw new Error(`snapshot setup failed: ${setup.stderr}`);
     await root("mkdir -p /opt/aits/lib && cat > /opt/aits/lib/mcp.py", MCP_PY);
     await root("cat > /opt/aits/lib/aits_mpl.py", MPL);
+    // pip, pip3 and `python -m pip` are aits_pip.py (installs through the host); ensurepip only says so; apt, apt-get,
+    // apk and sudo are stubs that send Python packages to pip
+    await root("cat > /opt/aits/lib/aits_pip.py", PIP);
+    await root("mkdir -p /opt/aits/lib/pip /opt/aits/lib/ensurepip && : > /opt/aits/lib/pip/__init__.py && " +
+      "printf 'import sys\\nfrom aits_pip import main\\nsys.exit(main())\\n' > /opt/aits/lib/pip/__main__.py && " +
+      "printf 'print(\"pip is already here: pip install NAME (aits installs wheels from PyPI through the host)\")\\n' > /opt/aits/lib/ensurepip/__main__.py && : > /opt/aits/lib/ensurepip/__init__.py && " +
+      "for n in pip pip3; do printf '#!/usr/bin/python3\\nimport sys\\nsys.path.insert(0, \"/opt/aits/lib\")\\nfrom aits_pip import main\\nsys.exit(main())\\n' > /usr/local/bin/$n; chmod 755 /usr/local/bin/$n; done");
+    await root("cat > /usr/local/bin/aits-stubs && chmod 755 /usr/local/bin/aits-stubs && for n in apt apt-get apk sudo; do ln -sf aits-stubs /usr/local/bin/$n; done", STUBS);
     // ImageMagick's `import` (an X screen grabber) catches Python code sent as a shell script ("import numpy")
     await root("rm -f /usr/bin/import");
     // curl and wget go through the host's approved fetch (busybox's wget would just fail on the closed network)

@@ -13,12 +13,14 @@ import { TOOLS, execTool } from "./tools.js";
 import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
 import { coachHint } from "./coach.js";
 import { resultText } from "./mcp.js";
+import { pipget } from "./pip.js";
 
 // D-draft from the prompt study (docs/prompt-study/round2): best for LFM3, equal for Haiku, a quarter of the old
 // prompt's length. The inventory lists what the sandbox really has (keep it in step with unkernel.js PACKAGES).
 const SYSTEM = `You work in an Alpine Linux sandbox (cwd /work). Installed: bash, GNU tools, jq, git, rg, sqlite3, dot, tree, node,
 ImageMagick, and python3 with numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, openpyxl, XlsxWriter, PyYAML,
-reportlab and Pillow; nothing can be installed. curl and wget reach the internet (the person approves each new site).
+reportlab and Pillow; pip installs more from PyPI (wheels only). curl and wget reach the internet (the person approves each
+new site).
 Images saved under /work are shown to the person. Call done with a short summary when finished.`;
 
 /** Write a message to a host command's stderr; returns {} (spread into the command's result). */
@@ -390,6 +392,26 @@ export class Session {
             .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n\n");
           return { exitCode: r.ok ? 0 : 22, ...(await out(call, t.trim() + "\n")) };
         },
+      },
+      // pip's way out (src/core/pip.js): pipget [--upgrade] SPEC... resolves on the host, downloads the wheels into
+      // /tmp/.aits/wheels and prints their guest paths; the sandbox's pip (aits_pip.py) installs them. It reads the
+      // sandbox's installed list from /tmp/.aits/pip-installed.json. Popular packages need no approval; others ask.
+      pipget: async (call) => {
+        const fail = async (msg, code = 1) => ({ exitCode: code, ...(await say(call, `pip (aits): ${msg}\n`)) });
+        const upgrade = call.args.includes("--upgrade"), specs = call.args.filter((a) => a !== "--upgrade");
+        if (!specs.length) return fail("nothing to install");
+        let installed = {};
+        try { installed = JSON.parse(await this.box.read("/tmp/.aits/pip-installed.json")); } catch { }
+        try {
+          const r = await pipget({
+            specs, installed, upgrade,
+            approve: (describe, key) => this.#approval("pip", key, describe, true),
+            put: async (file, buf) => { await this.box.write(`/tmp/.aits/wheels/${file}`, buf); return `/tmp/.aits/wheels/${file}`; },
+            say: (text) => say(call, text),
+          });
+          if (r.refused.length) return fail(`not installed: ${r.refused.join(", ")} (refused, or nobody could approve it in this run)`, 3);
+          return { exitCode: 0, ...(await out(call, r.wheels.join("\n") + (r.wheels.length ? "\n" : ""))) };
+        } catch (e) { return fail(String(e.message || e).split("\n").slice(0, 6).join("\n")); }
       },
       // MCP in code mode: list / help / call the host's MCP servers from the sandbox (src/core/mcp.js). Errors come back as
       // a message on stderr + exit 1 (never a thrown host error: unkernel would print its stack in the person's terminal).
