@@ -16,6 +16,9 @@
     "aits": "bin/aits.js"
   },
   "scripts": {
-    "smoke": "node bench/smoke.js"
+    "smoke": "node bench/smoke.js",
+    "test": "node --test --test-force-exit --test-concurrency=3 \"test/**/*.test.mjs\"",
+    "test:fast": "node --test --test-force-exit \"test/unit/*.test.mjs\"",
+    "test:sandbox": "node --test --test-force-exit --test-concurrency=2 \"test/sandbox/*.test.mjs\""
   }
 }
