@@ -11,6 +11,7 @@ import { SessionStore } from "./store.js";
 import { changesOf, describe, apply } from "../sandbox/diff.js";
 import { readConfig, spentToday, addSpend, isPaid, CapError, money, allowList, unallow } from "./ledger.js";
 import { instructions, memoryDir, memoryPrompt, curate } from "./memory.js";
+import { findSkills, stageSkills, unstage, suggestSkills, SKILLS_NOTE } from "./skills.js";
 import { saveTaskFrom } from "./tasks.js";
 import { mcpConfig, McpHub } from "./mcp.js";
 
@@ -55,7 +56,8 @@ export class Runner {
       // fetch & co.: ask the person in the TUI; plain mode only with --yes; background and MCP runs can't ask
       approve: this.o.bg ? "refuse" : this.o.interactive === false ? (this.o.yes ? "yes" : "refuse") : "ask",
       // o.system replaces the built-in prompt; o.bare drops the extras (folder note, AGENTS.md, memory, MCP): the prompt study
-      restore: cp || undefined, system: this.o.system, systemExtra: this.o.bare ? "" : this.#systemExtra(), mounts: [{ path: "/memory", dir: this.memDir }], mcp: this.mcp,
+      restore: cp || undefined, system: this.o.system, systemExtra: this.o.bare ? "" : this.#systemExtra(),
+      mounts: [{ path: "/memory", dir: this.memDir }, ...(this.skillsDir ? [{ path: "/skills", dir: this.skillsDir }] : [])], mcp: this.mcp,
       gate: (model, role) => this.#gate(model, role), on: (ev) => this.#onEvent(ev),
     });
     this.workerSpent = this.session.state.cost; this.coachSpent = this.session.state.coachCost;
@@ -67,11 +69,16 @@ export class Runner {
   get project() { return this.o.folder || this.o.anchor || process.cwd(); }
   get memDir() { return this._memDir ??= memoryDir(this.project); }
   get mcp() { return this._mcp ??= new McpHub(mcpConfig(this.project)); }
+  /** The project's skills (see skills.js), and their staged copy mounted at /skills (null without skills or in bare runs). */
+  get skillList() { return this._skills ??= this.o.bare ? [] : findSkills(this.project); }
+  get skillsDir() { return this._skillsDir ??= stageSkills(this.skillList); }
+  skills() { return this.skillList.map(({ name, description, source }) => ({ name, description, source })); }
   #systemExtra() {
     const mcp = this.mcp.names.length ? `MCP tools (servers: ${this.mcp.names.join(", ")}): run "mcp" to list them with their exact names; "mcp help <name>" shows ` +
       `a tool's arguments and an example call to copy; "mcp call <name> '<json>'" calls it (in Python: import mcp; mcp.call("<name>", key=value)). ` +
       `Discover tools when you need them, filter big results in code; calls that can change things ask the person first.` : "";
-    return [this.folder ? FOLDER_NOTE : "", instructions(this.project), memoryPrompt(this.memDir), mcp].filter(Boolean).join("\n\n");
+    return [this.folder ? FOLDER_NOTE : "", instructions(this.project), memoryPrompt(this.memDir), mcp, this.skillList.length ? SKILLS_NOTE : ""]
+      .filter(Boolean).join("\n\n");
   }
 
   /** After a session: the coach (or a Claude worker) curates the project memory. Returns {changes, cost, note?}. */
@@ -142,6 +149,11 @@ export class Runner {
 
   /** A message from the person; checkpoints when the run stops. Resolves with the Session's result (null = idle). */
   async send(text) {
+    const hint = this.skillList.length ? suggestSkills(text, this.skillList) : [];
+    if (hint.length) {
+      text += `\n\n[a skill may help: ${hint.join(", ")}. Read it first with this shell command: skill ${hint[0]}]`;
+      this.#emit({ type: "status", note: `skill hint: ${hint.join(", ")}` });
+    }
     const res = await this.session.send(text);
     this.store?.checkpoint(this.session.state.turns, this.session.checkpoint());
     const summary = this.pendingSummary();
@@ -244,5 +256,5 @@ export class Runner {
     return kept.map((c) => c.path);
   }
 
-  async close() { await this.session?.close().catch(() => {}); this._mcp?.close(); this.release?.(); }
+  async close() { await this.session?.close().catch(() => {}); this._mcp?.close(); unstage(this._skillsDir); this.release?.(); }
 }

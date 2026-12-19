@@ -134,7 +134,7 @@ const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (writ
           /model [name] (switch the worker mid-session) · /save-task [name] (this session as a ladder task)
           !cmd (run a command in the sandbox; the agent sees it, /undo takes it back) · /sh (a shell in the sandbox)
           /forward (/fw) [port | off [port]] (open a server running in the sandbox on this machine's 127.0.0.1)
-          /allow (the approvals kept for every session; /allow rm <command:key> takes one back)
+          /allow (the approvals kept for every session; /allow rm <command:key> takes one back) · /skills (what the agent can read up on)
           /exit (or /quit, /q, an empty line) · /help
 while it works: Esc stop after this step · c ask the coach · o show the last full output · s a shell in the machine of
           the step running now (you see its processes live) · Ctrl-C twice quits
@@ -314,7 +314,7 @@ export async function runTUI(o) {
   const keysOff = () => input.busy(null);
   // the next message (with history), when the agent waits; null = quit
   // Tab: commands, then their arguments (model names; ports something listens on in the sandbox)
-  const COMMANDS = ["/allow", "/allow rm", "/apply", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
+  const COMMANDS = ["/allow", "/allow rm", "/apply", "/skills", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
   const fw = { ports: [], announced: new Set() };   // what listens in the kept machine (as of the last turn); ports already offered
   const complete = (text) => {
     const at = text.match(/(^|\s)@([^\s@]*)$/);   // @path: files in the mounted folder (dirs end in /)
@@ -497,6 +497,14 @@ export async function runTUI(o) {
       msg = null; continue;
     }
     if (/^\/sh$/i.test(msg)) { await shell(); msg = null; continue; }
+    if (/^\/skills$/i.test(msg)) {
+      try {
+        const l = await runner.skills();
+        screen.print(l.length ? l.map((s) => `  ${bold(s.name)}${dim(` (${s.source})`)}  ${s.description}`).join("\n") + dim("\n  (the agent reads them in /skills; yours: ~/.config/aits/skills, the project's: .aits/skills or .claude/skills)")
+          : dim("  no skills: folders with a SKILL.md in ~/.config/aits/skills, or the project's .aits/skills or .claude/skills"));
+      } catch (e) { screen.print(red(`  ${e.message}`)); }
+      msg = null; continue;
+    }
     if (/^\/allow(\s|$)/i.test(msg)) {
       const a = msg.trim().split(/\s+/);
       try {

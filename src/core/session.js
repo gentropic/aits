@@ -417,6 +417,10 @@ export class Session {
       // a message on stderr + exit 1 (never a thrown host error: unkernel would print its stack in the person's terminal).
       mcp: async (call) => {
         const fail = async (msg) => ({ exitCode: 1, ...(await say(call, `mcp: ${msg}\n`)) });
+        // a skill's name given to mcp (LFM3 mixed the two up): point at the right command
+        for (const n of [call.args[1], call.args[0]].filter((x) => x && !x.includes(".") && /^[\w-]+$/.test(x))) {
+          try { await this.box.read(`/skills/${n}/SKILL.md`); return fail(`${n} is a skill, not an MCP tool: read it with the shell command  skill ${n}`); } catch { }
+        }
         const hub = this.opts.mcp;
         if (!hub || !hub.names.length) return fail("no MCP servers configured (~/.config/aits/mcp.json or the project's .mcp.json)");
         const [sub = "list", ref, ...rest] = call.args;

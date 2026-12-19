@@ -42,10 +42,12 @@ const WGET = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "wget.sh
 const MPL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "aits_mpl.py"));   // plt.show() saves to /work
 const PIP = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "aits_pip.py"));   // pip through the host (pipget)
 const STUBS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "stubs.sh"));    // apt, apt-get, apk, sudo
+const SKILL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "skill.sh"));    // skill: list / read /skills
+const SKILL_PY = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "skill_py.py")); // import skill (the same, from Python)
 const MEM = 1536;   // MiB per machine; the root disk lives in it (scikit-learn did not fit in 1024)
 const LAYOUT = 5;   // bump when the snapshot's setup (not the packages or pyd) changes
 // the name carries everything that shapes the snapshot, so a change builds a new one and prepare() drops the old ones
-const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(MCP_PY).update(CURL).update(WGET).update(MPL).update(PIP).update(STUBS).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
+const BASE = `base-${createHash("sha256").update(PACKAGES.join(" ")).update(PYD).update(MCP_PY).update(CURL).update(WGET).update(MPL).update(PIP).update(STUBS).update(SKILL).update(SKILL_PY).update(String(LAYOUT)).digest("hex").slice(0, 8)}`;
 const MIRROR = "dl-cdn.alpinelinux.org";
 const ENV = { PYTHONPATH: "/work:/opt/aits/lib", PYTHONDONTWRITEBYTECODE: "1", PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", HOME: "/home/user",
               MPLBACKEND: "module://aits_mpl",      // Agg, but plt.show() saves the figures into /work (aits_mpl.py)
@@ -113,7 +115,7 @@ export async function prepare({ name = BASE, extra = [], memoryMiB = MEM, force 
     // /tmp becomes a plain directory (the session's /tmp is mounted there per call); /var/tmp points at it;
     // pyd's pipes live in /run/aits; matplotlib's cache outside home
     const setup = await root("umount /tmp 2>/dev/null; rm -rf /var/tmp && ln -s /tmp /var/tmp && " +
-      "mkdir -p /opt/aits /run/aits /var/cache/aits-mpl /memory && cat > /opt/aits/pyd.py && " +
+      "mkdir -p /opt/aits /run/aits /var/cache/aits-mpl /memory /skills && cat > /opt/aits/pyd.py && " +
       "mkfifo /run/aits/req /run/aits/done && chown -R user /run/aits /var/cache/aits-mpl && echo ok", PYD);
     if (!/ok/.test(setup.stdout)) throw new Error(`snapshot setup failed: ${setup.stderr}`);
     await root("mkdir -p /opt/aits/lib && cat > /opt/aits/lib/mcp.py", MCP_PY);
@@ -126,6 +128,8 @@ export async function prepare({ name = BASE, extra = [], memoryMiB = MEM, force 
       "printf 'print(\"pip is already here: pip install NAME (aits installs wheels from PyPI through the host)\")\\n' > /opt/aits/lib/ensurepip/__main__.py && : > /opt/aits/lib/ensurepip/__init__.py && " +
       "for n in pip pip3; do printf '#!/usr/bin/python3\\nimport sys\\nsys.path.insert(0, \"/opt/aits/lib\")\\nfrom aits_pip import main\\nsys.exit(main())\\n' > /usr/local/bin/$n; chmod 755 /usr/local/bin/$n; done");
     await root("cat > /usr/local/bin/aits-stubs && chmod 755 /usr/local/bin/aits-stubs && for n in apt apt-get apk sudo; do ln -sf aits-stubs /usr/local/bin/$n; done", STUBS);
+    await root("cat > /usr/local/bin/skill && chmod 755 /usr/local/bin/skill", SKILL);
+    await root("cat > /opt/aits/lib/skill.py", SKILL_PY);
     // ImageMagick's `import` (an X screen grabber) catches Python code sent as a shell script ("import numpy")
     await root("rm -f /usr/bin/import");
     // curl and wget go through the host's approved fetch (busybox's wget would just fail on the closed network)
