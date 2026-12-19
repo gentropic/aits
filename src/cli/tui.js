@@ -139,7 +139,7 @@ const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (writ
 while it works: Esc stop after this step · c ask the coach · o show the last full output · s a shell in the machine of
           the step running now (you see its processes live) · Ctrl-C twice quits
 anything else you type is the next message to the model; ↑/↓ history, ←/→ Home/End, Ctrl-U/K/W, Tab completes commands
-          and @paths, pastes keep their lines; @path attaches a file from /work to the message (text up to 40 KB)
+          and @paths, pastes keep their lines; @path names a file in /work precisely (the agent reads what it needs)
 your folder is /work, read-only underneath: nothing reaches the disk until you /apply (also offered at /exit)
 sessions are saved: aits --continue (latest in this folder), aits --resume [words] (any, from anywhere)`;
 
@@ -347,22 +347,23 @@ export async function runTUI(o) {
       if (fresh.length) screen.print(dim(`  listening in the sandbox: ${fresh.map((p) => `:${p}`).join(", ")} · /fw ${fresh[0]} to open it on this machine`));
     } catch { }
   }
-  // @path in a message: attach the file (as the sandbox sees it, so the agent's changes count). Text up to 40 KB goes in
-  // whole; bigger or binary files get a line naming them (the agent can read them from /work itself).
+  // @path in a message: a precise reference, not an attachment. The file is already in /work, so the agent reads as much
+  // of it as the task needs (cat, head, grep), and sees it as it is now, not as it was when the message was sent. The
+  // @word becomes /work/path, and a line confirms each one exists (size, lines), so a typo shows before the model runs.
   async function attachMentions(msg) {
-    const paths = [...new Set([...msg.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1].replace(/[.,;:!?)]+$/, "")))];
-    const parts = [];
-    for (const p of paths) {
-      const rel = p.replace(/^\/work\//, "").replace(/^\.\//, "");
-      let buf;
-      try { buf = await runner.readFile(`/${rel}`); } catch { continue; }   // not a file: leave the @word as typed
-      const binary = buf.subarray(0, 8000).includes(0);
-      if (binary || buf.length > 40_000) { parts.push(`[@${rel}: ${binary ? "a binary file" : "a text file"}, ${Math.round(buf.length / 1024)} KB, at /work/${rel}]`); continue; }
-      const text = buf.toString("utf8"), ext = (rel.match(/\.(\w+)$/) || [, ""])[1];
-      parts.push(`[@${rel} (${text.split("\n").length} lines)]\n\`\`\`${ext}\n${text.replace(/\n$/, "")}\n\`\`\``);
-    }
-    if (parts.length) screen.print(dim(`  attached: ${paths.filter((p) => parts.some((x) => x.startsWith(`[@${p.replace(/^\/work\//, "").replace(/^\.\//, "")}`))).map((p) => "@" + p).join(", ")}`));
-    return parts.length ? `${msg}\n\n${parts.join("\n\n")}` : msg;
+    const found = [];
+    const out = await Promise.all([...msg.matchAll(/(^|\s)@([^\s@]+)/g)].map(async (m) => {
+      const p = m[2].replace(/[.,;:!?)]+$/, ""), rel = p.replace(/^\/work\//, "").replace(/^\.\//, "").replace(/\/$/, "");
+      try {
+        const buf = await runner.readFile(`/${rel}`);
+        const lines = buf.subarray(0, 8000).includes(0) ? "binary" : (() => { const n = buf.toString("utf8").replace(/\n$/, "").split("\n").length; return `${n} line${n === 1 ? "" : "s"}`; })();
+        found.push(`/work/${rel} (${buf.length >= 1024 ? `${Math.round(buf.length / 1024)} KB` : `${buf.length} B`}, ${lines})`);
+        return [m[0], m[1] + `/work/${rel}` + m[2].slice(p.length)];
+      } catch { return null; }   // not a file (or a directory, or an @ that isn't a path): leave it as typed
+    }));
+    for (const r of out) if (r) msg = msg.replace(r[0], r[1]);
+    if (found.length) { screen.print(dim(`  referenced: ${found.join(", ")}`)); msg += `\n\n[files referenced: ${found.join(", ")}]`; }
+    return msg;
   }
   async function forwardCmd(args) {
     try {
