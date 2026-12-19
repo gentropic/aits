@@ -1,4 +1,4 @@
-# aits: design (2026-12-16)
+# aits: design (2026-12-16; updated 2026-12-19)
 
 ## 1. What it is
 `aits "task"` gives a model a Linux machine and a task. Code mode: one sandbox, a few explicit tools, and a person
@@ -17,8 +17,14 @@ aits (CLI/TUI) --> aitsd (resident daemon, optional)
 - **One bundled file**: Node + unkernel via esbuild or Node SEA, no npm resolution at start.
 
 ## 3. The sandbox
-- Alpine + python3, jq, GNU tools (~100 MB snapshot; restore ~115 ms, boot from scratch 83 ms).
-- Network **closed** by default; per-session allowlist.
+- Alpine (aarch64, Python 3.14, musl) + python3 with the usual science/office libraries, git, jq, GNU tools, node,
+  ImageMagick (834 MB snapshot; restore ~150-250 ms per call). A fresh machine per call, except while something it
+  started keeps running (a kept machine, below).
+- Network **closed**; the way out is the host's `fetch` (curl and wget wrap it), approved per site (once, for the
+  session, or permanently in config.json "allow"); pip installs go through the host too (`pipget`).
+- The sandbox absorbs model habits instead of the prompt forbidding them: `plt.show()` saves, pip works,
+  `apt`/`apk`/`sudo` are stubs pointing Python packages at pip, `git commit` has an identity, a server started with
+  `&` keeps running (and can be forwarded to the host's loopback with /fw).
 - `/work` is the task's space. The current directory can be mounted **read-only**; changes come back as a **diff the
   person approves**, never written straight to the host.
 - **A snapshot every turn** (delta snapshots): `/undo` rolls the whole machine back a step, `/undo 5` five.
@@ -70,8 +76,11 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   thing that redraws.
 - **A block per step**: the model's thinking dimmed, code with syntax colours, output trimmed with `[+312 lines]`,
   expandable.
-- **Images via Sixel** (Windows Terminal 1.22+, xterm, WezTerm, foot): plots, stereonets, variograms or any image
-  the model makes appear inline; half-block/braille fallback; a file path in plain mode.
+- **Images via the kitty graphics protocol** (kitty, WezTerm, Ghostty) **or Sixel** (Windows Terminal 1.22+, xterm,
+  foot): plots, stereonets, variograms or any image the model makes appear inline; half-block fallback; a file path in
+  plain mode. A command's output streams while it runs (┆ lines).
+- Tab completion (commands, model names, /fw ports, @paths); `@path` names a file precisely (a reference, not an
+  attachment: the agent reads what it needs, and LFM3's context isn't spent up front).
 - Diffs in colour; approvals in a clear box with `y / n / e(dit)`.
 - Keys: `Esc` interrupt, `c` coach (waits for a safe point between steps), `o` print the last full output.
 - Plain ANSI, 256 colours, width-aware, no framework (~300-400 lines). `aits -p "task"` = plain text for scripts and
@@ -107,6 +116,12 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
 3. **Sessions, undo, resume; your folder with /diff and /apply.** Done 2026-12-17.
 4. **The daemon** (section 8) and the MCP server. Done 2026-12-17.
 5. **Ladder** as regression tests (lfm3 alone vs + Haiku coach vs Haiku alone on the geo / code / ops sets).
+6. **The prompt study** (rounds 1-3b) and the sandbox changes it asked for: libraries, plt.show() saving, kept
+   machines, pip, the minimal prompt. Done 2026-12-18.
+7. **/forward, live output, Tab completion, @paths, remembered approvals, kitty graphics, the test suite (npm test),
+   skills, slash commands, plugins, the git identity.** Done 2026-12-18/19.
+8. **The long-session study** (bench/long-study.mjs): does masking hold up over long multi-message tasks, and is
+   lfm3's 30K soft budget right? Running.
 
 ## Findings behind it (from the unharness rounds)
 - unkernel: boot 83 ms, `exec("true")` 2.8 ms, guest compute ~45-50x slower than native, so heavy work belongs in
@@ -184,4 +199,30 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   commands per tool, `mcp help` ends with an example call built from the schema, `mcp call` also takes key=value,
   errors return quietly; LFM3 then found the tool, fixed its own malformed arguments, and answered (it also made an
   unasked harmless call: exactly why non-read-only calls ask).
-
+- The prompt study (docs/prompt-study, 2026-12-18): three rounds, 13-15 tasks, LFM3 and Haiku. Length barely matters;
+  wording a little; the environment most. Each failure LFM3 kept making was a habit only a sandbox change fixed
+  (plt.show(), apt-get install seaborn, a server started with & and used next call). With those fixed, LFM3 went from
+  ~50 % to ~90 % and Haiku passes everything; the one-line prompt does as well as the long one. The shipped prompt is
+  134 characters: where you are, that images saved under /work are shown (without it Haiku told the person "I can't
+  display images, open the file", 5 of 5 runs), and to call done.
+- Kept machines (option D, 2026-12-18): after each call aits lists the machine's processes (~5 ms; the baseline is
+  learnt from the first machine); anything new keeps the machine for the next calls. The warm Python became a fork
+  server (one fork per request; safe because BLAS/OpenMP pools are pinned to one thread, bench/fork-probe.mjs), so a
+  kept machine serves every py run warm (76-150 ms). Run output goes to files in the session's /tmp (host-side,
+  polled every 300 ms for live output): a server started with plain & used to inherit the call's pipe, get EPIPE once
+  the call ended, and python's http.server then dropped every request it logged (LFM3's serve task: 0/4 -> 4/4 after
+  the fix). A timed-out run kills everything carrying its AITS_RUN tag, and the py child by pid.
+- /forward (2026-12-18): unkernel's vm.connect(port) opens a byte stream to the guest's loopback through kwtty, no
+  guest network needed; aits listens on the host's 127.0.0.1 (40000 + port when free) and pipes each connection in.
+- pip (2026-12-18): real pip on the host resolves for musllinux aarch64 cp314 (`--dry-run --report`, wheels only),
+  sha256-checked downloads cached in ~/.cache/aits/wheels, unpacked by the guest into ~/.local. The sandbox never
+  writes bytecode, so pip compiles .pyc at install (networkx imports in 2.5 s instead of 15). Alpine py3-* packages as
+  a first source were dropped: their native dependencies don't relocate into ~/.local, and musllinux wheels bundle
+  their own libraries. Packages outside PyPI's top ~15,000 ask first (slopsquatting).
+- Skills (2026-12-18): the index line alone wasn't enough for LFM3 (it never looked: 0/2 on a house-style report);
+  a hint appended to the person's message when it clearly matches a skill (a word of its name, or two of its
+  description, generic words ignored) got it to read the skill first and get it right, 3/3. LFM3 also reached for
+  `import skill` and `mcp help <skill>`; both now work or point the right way. Haiku used skills unprompted.
+- The test suite (2026-12-18, npm test, node:test): found three real bugs on its first run (PY_LINE swallowing a
+  second python3 line, a timed-out run's children keeping the machine, a stuck py child blocking the warm Python),
+  all fixed and kept as regression tests.
