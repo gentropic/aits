@@ -22,6 +22,10 @@ const only = opt("--tasks", "") ? opt("--tasks").split(",") : null;
 const maxSteps = +opt("--max-steps", "20");      // per message
 const wallS = +opt("--wall", "3600");
 const out = join(dataDir(), "long-study", `${opt("--out", new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-"))}.jsonl`);
+// live progress while a run is going (rows are only written when a run ends): one line per model call and per message.
+// tail -f <out>.progress
+const progress = out.replace(/\.jsonl$/, ".progress");
+const prog = (line) => appendFileSync(progress, `${new Date().toTimeString().slice(0, 8)} ${line}\n`);
 const sys = readFileSync(new URL("./prompts/F-minimal.txt", import.meta.url), "utf8").trimEnd();
 
 // ---------------------------------------------------------------- fixtures (deterministic)
@@ -138,9 +142,15 @@ for (const { rep, task, arm } of plan) {
   const t0 = Date.now(), calls = [], masks = [], perMsg = [];
   const row = { rep, task: task.name, arm, model, soft: null, pass: false, steps: 0, secs: 0, cost: 0, reason: "" };
   let r, timer, lastT = Date.now();
+  let msgI = 0;
+  const tag = () => `${task.name} ${arm} r${rep} msg ${msgI}/${task.messages.length}`;
   const on = (ev) => {
-    if (ev.type === "status" && ev.prompt) { calls.push({ t: Math.round((Date.now() - t0) / 1000), prompt: ev.prompt, completion: ev.completion, secs: +((Date.now() - lastT) / 1000).toFixed(1) }); lastT = Date.now(); }
-    else if (ev.type === "status" && /masked old outputs/.test(ev.note || "")) masks.push({ call: calls.length, note: ev.note });
+    if (ev.type === "status" && ev.prompt) {
+      calls.push({ t: Math.round((Date.now() - t0) / 1000), prompt: ev.prompt, completion: ev.completion, secs: +((Date.now() - lastT) / 1000).toFixed(1) }); lastT = Date.now();
+      const k = calls.at(-1); prog(`${tag()} call ${calls.length} step ${ev.step}: prompt ${(k.prompt / 1000).toFixed(1)}K, out ${k.completion}, ${k.secs} s`);
+    }
+    else if (ev.type === "status" && ev.note) prog(`${tag()} note: ${ev.note}`);
+    if (ev.type === "status" && /masked old outputs/.test(ev.note || "")) masks.push({ call: calls.length, note: ev.note });
     else if (ev.type === "step.end") lastT = Date.now();
   };
   try {
@@ -148,8 +158,9 @@ for (const { rep, task, arm } of plan) {
     if (softS) r.session.worker.spec = { ...r.session.worker.spec, soft: +softS };
     row.soft = r.session.worker.spec.soft;
     timer = setTimeout(() => { row.reason = "wall"; r.session.interrupt(); }, wallS * 1000);
+    prog(`== start ${task.name} ${arm} r${rep}`);
     for (const msg of task.messages) {
-      lastT = Date.now();
+      msgI++; lastT = Date.now();
       const s0 = r.state().step, res = await r.send(msg);
       perMsg.push({ steps: r.state().step - s0, reason: res?.reason || "" });
       if (row.reason === "wall") break;
@@ -166,6 +177,7 @@ for (const { rep, task, arm } of plan) {
   try { await r?.close(); } catch { }
   Object.assign(row, { secs: Math.round((Date.now() - t0) / 1000), calls, masks, perMsg });
   appendFileSync(out, JSON.stringify(row) + "\n");
+  prog(`== end ${task.name} ${arm} r${rep}: ${row.pass ? "PASS" : "fail"} ${row.steps} steps ${row.secs} s max ${(row.maxPrompt / 1000).toFixed(1)}K ${row.reason || ""}`);
   console.log(`${task.name.padEnd(9)} ${arm.padEnd(13)} r${rep} ${row.pass ? "PASS" : "fail"} ${String(row.steps).padStart(3)} st ${String(row.secs).padStart(5)} s $${row.cost.toFixed(4)} ` +
               `max ctx ${Math.round((row.maxPrompt || 0) / 1000)}K masks ${masks.length} ${row.reason}`);
 }
