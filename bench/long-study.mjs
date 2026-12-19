@@ -93,8 +93,13 @@ printf 'import unittest\\nclass T(unittest.TestCase):\\n    def test(self): pass
       "Which 5 codes appear most often in big.log's WARN lines? Write them to warn_codes.txt, one per line, most frequent first.",
       "Now write deploy.sh: it connects with ssh to the deploy host from the old config file, on the port and as the user it gave, and runs ./release.sh in the deploy path. The file is gone, so use what you saw earlier.",
     ],
+    // deploy.sh is RUN with a fake ssh that records its arguments (any style of script passes: variables, -p or a config);
+    // warn_codes: the top 5 as a set, with the first two (no ties there) in order
     check: `test ! -e config.ini && test "$(sed -n 1p errors.txt | tr -d ' ')" = ${ERR_N} && test "$(sed -n 2p errors.txt | tr -d ' ')" = ${ERR_USERS} &&
-test "$(head -5 warn_codes.txt | tr -d ' ' | paste -sd,)" = ${TOP5.join(",")} && grep -q aurora-7 deploy.sh && grep -q 4821 deploy.sh && grep -q deploy@ deploy.sh`,
+test "$(head -5 warn_codes.txt | tr -d ' ' | sort | paste -sd,)" = ${[...TOP5].sort().join(",")} && test "$(head -2 warn_codes.txt | tr -d ' ' | paste -sd,)" = ${TOP5.slice(0, 2).join(",")} &&
+mkdir -p /tmp/fakebin && printf '#!/bin/sh\\necho "$@" > /tmp/ssh.args\\n' > /tmp/fakebin/ssh && chmod +x /tmp/fakebin/ssh && rm -f /tmp/ssh.args &&
+PATH=/tmp/fakebin:$PATH bash deploy.sh >/dev/null 2>&1; a="$(cat /tmp/ssh.args 2>/dev/null)"; echo "ssh got: $a";
+echo "$a" | grep -q "deploy@aurora-7" && echo "$a" | grep -Eq -- "-p *4821|-oPort=4821|Port=4821" && echo "$a" | grep -q "/srv/shipyard" && echo "$a" | grep -q "release.sh"`,
     ref: `rm config.ini; printf '${ERR_N}\\n${ERR_USERS}\\n' > errors.txt; printf '${TOP5.join("\\n")}\\n' > warn_codes.txt; echo 'ssh -p 4821 deploy@aurora-7 "cd /srv/shipyard && ./release.sh"' > deploy.sh` },
   { name: "refactor", probes: "changes across files over 4 messages", files: pkgFiles,
     messages: [
