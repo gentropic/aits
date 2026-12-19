@@ -108,6 +108,8 @@ export class RemoteRunner {
   forward(port) { return this.#call("forward", port); }
   allowList() { return this.#call("allowList"); }
   skills() { return this.#call("skills"); }
+  commands() { return this.#call("commands"); }
+  expandCommand(name, args = "") { return this.#call("expandCommand", name, args); }
   unallow(entry) { return this.#call("unallow", entry); }
   unforward(port = null) { return this.#call("unforward", port); }
   forwards() { return this.#call("forwards"); }

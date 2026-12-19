@@ -12,6 +12,7 @@ import { changesOf, describe, apply } from "../sandbox/diff.js";
 import { readConfig, spentToday, addSpend, isPaid, CapError, money, allowList, unallow } from "./ledger.js";
 import { instructions, memoryDir, memoryPrompt, curate } from "./memory.js";
 import { findSkills, stageSkills, unstage, suggestSkills, SKILLS_NOTE } from "./skills.js";
+import { findCommands, expandCommand } from "./commands.js";
 import { saveTaskFrom } from "./tasks.js";
 import { mcpConfig, McpHub } from "./mcp.js";
 
@@ -73,6 +74,9 @@ export class Runner {
   get skillList() { return this._skills ??= this.o.bare ? [] : findSkills(this.project); }
   get skillsDir() { return this._skillsDir ??= stageSkills(this.skillList); }
   skills() { return this.skillList.map(({ name, description, source }) => ({ name, description, source })); }
+  /** Slash commands of your own (commands.js): the list, and the message one becomes (null: no such command). */
+  commands() { return findCommands(this.project).map(({ name, description, hint, source }) => ({ name, description, hint, source })); }
+  expandCommand(name, args = "") { const c = findCommands(this.project).find((x) => x.name === name); return c ? expandCommand(c, args) : null; }
   #systemExtra() {
     const mcp = this.mcp.names.length ? `MCP tools (servers: ${this.mcp.names.join(", ")}): run "mcp" to list them with their exact names; "mcp help <name>" shows ` +
       `a tool's arguments and an example call to copy; "mcp call <name> '<json>'" calls it (in Python: import mcp; mcp.call("<name>", key=value)). ` +

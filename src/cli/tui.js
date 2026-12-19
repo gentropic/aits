@@ -316,6 +316,7 @@ export async function runTUI(o) {
   // Tab: commands, then their arguments (model names; ports something listens on in the sandbox)
   const COMMANDS = ["/allow", "/allow rm", "/apply", "/skills", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
   const fw = { ports: [], announced: new Set() };   // what listens in the kept machine (as of the last turn); ports already offered
+  let custom = [];   // slash commands of your own (commands.js), loaded once the runner is up
   const complete = (text) => {
     const at = text.match(/(^|\s)@([^\s@]*)$/);   // @path: files in the mounted folder (dirs end in /)
     if (at && folder) {
@@ -327,7 +328,7 @@ export async function runTUI(o) {
           .map((d) => text.slice(0, text.length - typed.length) + dir + d.name + (d.isDirectory() ? "/" : " "));
       } catch { return []; }
     }
-    if (/^\/\S*$/.test(text)) return COMMANDS.filter((c) => c.startsWith(text) && !c.includes(" ")).concat(text.startsWith("/diff") ? ["/diff all"] : []);
+    if (/^\/\S*$/.test(text)) return [...COMMANDS, ...custom.map((c) => `/${c.name}`)].filter((c) => c.startsWith(text) && !c.includes(" ")).concat(text.startsWith("/diff") ? ["/diff all"] : []);
     let m = text.match(/^\/model\s+(\S*)$/i);
     if (m) return Object.keys(MODELS).map((n) => text.slice(0, text.length - m[1].length) + n);
     m = text.match(/^\/(fw|forward)\s+(?:(off)\s+)?(\S*)$/i);
@@ -418,6 +419,7 @@ export async function runTUI(o) {
                                              maxSteps: o.maxSteps, log: o.log, interactive: true, log2: (m) => screen.print(dim(m)) }, onEvent));
   } catch (e) { screen.hide(); out.write(red(`aits: ${e.message}\n`)); clearInterval(tick); process.exit(2); }
   if (info.where === "daemon") screen.print(dim(`  running in aitsd${info.attached ? " (attached to a live session)" : ""}`));
+  try { custom = await runner.commands(); } catch { }
   if (folder) screen.print(dim(`  /work = ${tilde(folder)} (read-only underneath; /diff to see changes, /apply to write them)`));
   if (info.attached && (await runner.state()).busy) {   // attached to a run going on in the daemon: watch it to the end
     screen.print(dim("  attached to a running session; Esc stops it after the current step"));
@@ -481,7 +483,12 @@ export async function runTUI(o) {
     if (!msg) { st.phase = "idle"; screen.hide(); msg = await ask(prefill); prefill = ""; if (!msg) break; }
     // a few commands; anything else starting with "/" is refused rather than sent, so a typo never reaches the model
     if (/^\/(exit|quit|q)$/i.test(msg)) break;
-    if (/^\/(help|\?)$/i.test(msg)) { out.write(dim(HELP_TEXT) + "\n"); msg = null; continue; }
+    if (/^\/(help|\?)$/i.test(msg)) {
+      out.write(dim(HELP_TEXT) + "\n");
+      if (custom.length) out.write(dim("your commands (~/.config/aits/commands, the project's .aits/commands or .claude/commands):\n") +
+        custom.map((c) => `  /${c.name}${c.hint ? ` ${c.hint}` : ""}${c.description ? dim(`  ${c.description}`) : ""}${dim(` (${c.source})`)}`).join("\n") + "\n");
+      msg = null; continue;
+    }
     if (/^\/undo$/i.test(msg)) { prefill = await undo(); msg = null; continue; }
     if (/^\/model\b/i.test(msg)) {
       const name = msg.split(/\s+/)[1];
@@ -518,6 +525,16 @@ export async function runTUI(o) {
     if (/^\/memory$/i.test(msg)) { const idx = (await runner.memoryIndex()).trim(); screen.print(idx ? md(idx) : dim("  no project memory yet: it's written when a session ends (the coach curates it)")); msg = null; continue; }
     if (/^\/diff( all)?$/i.test(msg)) { folder ? showDiff(await runner.diff(), /all$/i.test(msg)) : screen.print(dim("  no folder mounted: /work is scratch")); msg = null; continue; }
     if (/^\/apply$/i.test(msg)) { if (folder) { const l = await runner.diff(); showDiff(l); await applyFlow(l); } else screen.print(dim("  no folder mounted")); msg = null; continue; }
+    {   // a command of your own: its template becomes the message (built-ins above always win)
+      const m = msg.match(/^\/([\w:.-]+)(?:\s+([\s\S]*))?$/);
+      if (m && custom.some((c) => c.name === m[1])) {
+        try {
+          const text = await runner.expandCommand(m[1], m[2] || "");
+          if (text) { screen.print(dim(`  /${m[1]} → ${text.split("\n")[0].slice(0, 100)}${text.includes("\n") ? " …" : ""}`)); msg = text; }
+          else { screen.print(yellow(`  /${m[1]} is empty`)); msg = null; continue; }
+        } catch (e) { screen.print(red(`  /${m[1]}: ${e.message}`)); msg = null; continue; }
+      }
+    }
     if (/^\/\S*$/.test(msg)) { out.write(yellow(`unknown command ${msg}; /help lists them`) + "\n"); msg = null; continue; }
     if (note) { msg += note; note = ""; }
     msg = await attachMentions(msg);
