@@ -80,7 +80,7 @@ export class Session {
     this.baseSystem = opts.system || SYSTEM;
     this.transcript = [{ role: "system", content: this.baseSystem + (opts.systemExtra ? `\n${opts.systemExtra}` : "") }];
     this.state = { task: "", step: 0, files: new Set(), checks: [], cost: 0, coachCost: 0, lastPrompt: 0, started: Date.now(),
-                   runs: new Map(), coached: new Set(), busy: false, result: null,
+                   runs: new Map(), same: new Map(), coached: new Set(), busy: false, result: null,
                    maskBefore: 0, ledger: "", ledgerStep: 0, turns: 0 };
     this.pendingApprovals = new Map();
     this.allowed = new Set();   // "command:key" approved "always" for this session (e.g. fetch:example.org)
@@ -157,7 +157,7 @@ export class Session {
   async #restore(cp) {
     this.transcript = structuredClone(cp.transcript);
     const st = cp.state;
-    Object.assign(this.state, { ...st, files: new Set(st.files), runs: new Map(), coached: new Set(), result: null });
+    Object.assign(this.state, { ...st, files: new Set(st.files), runs: new Map(), same: new Map(), coached: new Set(), result: null });
     await this.box.replaceWork(cp.work || { kind: "memory", manifest: cp.manifest });   // cp.manifest: sessions saved before overlays
   }
 
@@ -203,6 +203,7 @@ export class Session {
           }
           return this.#finish(r.msg.content || "(no answer)", "text");
         }
+        let loopNudge = false;
         for (const [i, tc] of r.msg.tool_calls.entries()) {
           if (this.interrupted) {
             for (const rest of r.msg.tool_calls.slice(i)) this.#toolResult(rest, { text: "[not run: interrupted by the person]", exit: null });
@@ -220,14 +221,29 @@ export class Session {
           const step = ++this.state.step;
           this.#emit({ type: "step.start", step, tool: name, args });
           let res;
-          try { res = await execTool(this.box, name, args, { onOutput: (text) => this.#emit({ type: "step.output", step, text }) }); }
-          catch (e) { res = { text: `error: ${e.message || e}`, exit: 1 }; }
+          const stuck = name === "run" ? this.#stuck(args) : null;
+          if (stuck) res = { text: stuck, exit: null };
+          else {
+            try { res = await execTool(this.box, name, args, { onOutput: (text) => this.#emit({ type: "step.output", step, text }) }); }
+            catch (e) { res = { text: `error: ${e.message || e}`, exit: 1 }; }
+          }
           if ((name === "edit" || name === "write") && res.exit === 0) this.state.files.add(args.path);
           this.#emit({ type: "step.end", step, tool: name, exit: res.exit, output: res.text, spill: res.spill || null, ms: Math.round(res.ms || 0) });
+          const again = name === "run" && !stuck ? this.#repeatNote(args, res) : null;
+          if (again) res = { ...res, text: `${res.text}\n${again}` };
           this.#toolResult(tc, res, step);
+          if (stuck && this.opts.interactive) {
+            // a person is there: hand it back instead of nudging a model that is in a rut
+            for (const rest of r.msg.tool_calls.slice(i + 1)) this.#toolResult(rest, { text: "[not run: paused, the agent was looping]", exit: null });
+            const cmd = String(args.code).replace(/\s+/g, " ").trim();
+            this.#emit({ type: "stuck", command: cmd.length > 90 ? `${cmd.slice(0, 87)}...` : cmd, times: this.state.same.get(this.#cmdKey(args)).n - 1 });
+            return this.#idle();
+          }
+          if (stuck) loopNudge = true;
           for (const path of await this.box.newImages().catch(() => [])) this.#emit({ type: "image", step, path });
           if (name === "run") await this.#watchRepeats(args);
         }
+        if (loopNudge) this.transcript.push({ role: "user", content: "[aits] You are stuck repeating one command. Its output will not change. Re-read the last request and do the part that is still missing (for example, if it asks for a file, write the result into that file), or call done." });
       }
       return this.#finish(`stopped: reached ${this.opts.maxSteps} steps`, "max_steps");
     } catch (e) {
@@ -271,6 +287,27 @@ export class Session {
     if (fails >= this.opts.maxChecks) return this.#finish(summary, "check_failed");
     if (fails === 2) await this.#coach("the check failed twice");
     return null;
+  }
+
+  /** Loop breaker, no model needed: the same command giving the same output again means nothing changed since last time.
+   *  Small models re-run a finished pipeline 17-20 times instead of writing its result (long study, 2026-12-19), and a
+   *  note inside the tool result does not stop them (re-run: 20 repeats with 22-32 notes). So: a note on the 2nd identical
+   *  result, and from the 3rd the command is NOT run (its output would be the same) plus a nudge as a user turn. */
+  #cmdKey(args) { return `${args.lang}:${String(args.code).replace(/\s+/g, " ").trim()}`; }
+  #repeatNote(args, res) {
+    const k = this.#cmdKey(args), prev = this.state.same.get(k);
+    const n = prev && prev.out === res.text ? prev.n + 1 : 1;
+    this.state.same.set(k, { out: res.text, n });
+    if (n < 2) return null;
+    this.#emit({ type: "status", note: `same command, same output (${n}x)`, model: this.worker.name, step: this.state.step });
+    return "[aits] Same command, same output as before: nothing changed.";
+  }
+  #stuck(args) {
+    const prev = this.state.same.get(this.#cmdKey(args));
+    if (!prev || prev.n < 2 || /^\(no output\)/.test(prev.out)) return null;   // silent commands may be legit (appends)
+    prev.n++;
+    this.#emit({ type: "status", note: `loop: not running the same command a ${prev.n}th time`, model: this.worker.name, step: this.state.step });
+    return `[aits] Not run: you already ran exactly this ${prev.n - 1} times and got the same output each time (it is above).`;
   }
 
   async #watchRepeats(args) {

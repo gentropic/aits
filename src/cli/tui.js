@@ -220,6 +220,7 @@ export async function runTUI(o) {
         break;
       case "pending": screen.print(dim(`  in the sandbox, not on disk: ${ev.summary} · /diff to see · /apply to write`)); break;
       case "approval.request": approvals.push(ev); screen.print(yellow(`? ${ev.describe}  `) + bold(ev.always ? "y/n/a/p" : "y/n") + (ev.always ? dim("  (a = always, this session · p = permanently, every session; /allow lists them)") : "")); break;
+      case "stuck": screen.print(yellow(`⟳ paused: the agent ran \`${ev.command}\` ${ev.times} times with the same output. Tell it what to do differently.`)); break;
       case "interrupted": screen.print(yellow("  stopped")); break;
       case "error": screen.print(red(`error: ${ev.message}`)); break;
       case "done": {

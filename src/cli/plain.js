@@ -167,6 +167,7 @@ function renderer(o) {
       case "coach": err(yellow(`☛ coach (${ev.reason}): ${ev.hint}`)); break;
       case "check": err(ev.ok ? green(`✓ check passed`) : red(`✗ check failed (exit ${ev.exit})`) + (ev.ok ? "" : "\n" + excerpt(ev.output, 6))); break;
       case "status": if (ev.note) err(yellow(`  ${ev.note}`)); else last = ev; break;
+      case "stuck": err(yellow(`⟳ paused: the agent ran \`${ev.command}\` ${ev.times} times with the same output`)); break;
       case "interrupted": err(yellow("  interrupted")); break;
       case "error": err(red(`error: ${ev.message}`) + (/ECONNREFUSED/.test(ev.message) && o.model === "lfm3"
         ? dim("\n  (lfm3 runs on FastFlowLM: start it with `flm serve lfm3:1.7b -c 131072`, or pick another model with -m)") : "")); break;
