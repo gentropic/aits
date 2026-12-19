@@ -10,8 +10,8 @@ import { decodePNG, fit, toKitty, toSixel, toHalfBlocks } from "./image.js";
 import { tilde, ago } from "./picker.js";
 import { folderFor } from "./connect.js";
 import { homedir } from "node:os";
-import { resolve, parse } from "node:path";
-import { existsSync } from "node:fs";
+import { resolve, parse, join } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
 
 const out = process.stdout;
 const NO_COLOR = !!process.env.NO_COLOR;
@@ -137,8 +137,8 @@ const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (writ
           /exit (or /quit, /q, an empty line) · /help
 while it works: Esc stop after this step · c ask the coach · o show the last full output · s a shell in the machine of
           the step running now (you see its processes live) · Ctrl-C twice quits
-anything else you type is the next message to the model; ↑/↓ history, ←/→ Home/End, Ctrl-U/K/W, Tab completes commands,
-          pastes keep their lines
+anything else you type is the next message to the model; ↑/↓ history, ←/→ Home/End, Ctrl-U/K/W, Tab completes commands
+          and @paths, pastes keep their lines; @path attaches a file from /work to the message (text up to 40 KB)
 your folder is /work, read-only underneath: nothing reaches the disk until you /apply (also offered at /exit)
 sessions are saved: aits --continue (latest in this folder), aits --resume [words] (any, from anywhere)`;
 
@@ -316,6 +316,16 @@ export async function runTUI(o) {
   const COMMANDS = ["/apply", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
   const fw = { ports: [], announced: new Set() };   // what listens in the kept machine (as of the last turn); ports already offered
   const complete = (text) => {
+    const at = text.match(/(^|\s)@([^\s@]*)$/);   // @path: files in the mounted folder (dirs end in /)
+    if (at && folder) {
+      const typed = at[2], cut = typed.lastIndexOf("/"), dir = typed.slice(0, cut + 1), stem = typed.slice(cut + 1);
+      try {
+        return readdirSync(join(folder, dir), { withFileTypes: true })
+          .filter((d) => d.name.startsWith(stem) && (stem.startsWith(".") || !d.name.startsWith(".")) && !["node_modules", "__pycache__"].includes(d.name))
+          .slice(0, 200)
+          .map((d) => text.slice(0, text.length - typed.length) + dir + d.name + (d.isDirectory() ? "/" : " "));
+      } catch { return []; }
+    }
     if (/^\/\S*$/.test(text)) return COMMANDS.filter((c) => c.startsWith(text) && !c.includes(" ")).concat(text.startsWith("/diff") ? ["/diff all"] : []);
     let m = text.match(/^\/model\s+(\S*)$/i);
     if (m) return Object.keys(MODELS).map((n) => text.slice(0, text.length - m[1].length) + n);
@@ -335,6 +345,23 @@ export async function runTUI(o) {
       for (const p of fresh) fw.announced.add(p);
       if (fresh.length) screen.print(dim(`  listening in the sandbox: ${fresh.map((p) => `:${p}`).join(", ")} · /fw ${fresh[0]} to open it on this machine`));
     } catch { }
+  }
+  // @path in a message: attach the file (as the sandbox sees it, so the agent's changes count). Text up to 40 KB goes in
+  // whole; bigger or binary files get a line naming them (the agent can read them from /work itself).
+  async function attachMentions(msg) {
+    const paths = [...new Set([...msg.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1].replace(/[.,;:!?)]+$/, "")))];
+    const parts = [];
+    for (const p of paths) {
+      const rel = p.replace(/^\/work\//, "").replace(/^\.\//, "");
+      let buf;
+      try { buf = await runner.readFile(`/${rel}`); } catch { continue; }   // not a file: leave the @word as typed
+      const binary = buf.subarray(0, 8000).includes(0);
+      if (binary || buf.length > 40_000) { parts.push(`[@${rel}: ${binary ? "a binary file" : "a text file"}, ${Math.round(buf.length / 1024)} KB, at /work/${rel}]`); continue; }
+      const text = buf.toString("utf8"), ext = (rel.match(/\.(\w+)$/) || [, ""])[1];
+      parts.push(`[@${rel} (${text.split("\n").length} lines)]\n\`\`\`${ext}\n${text.replace(/\n$/, "")}\n\`\`\``);
+    }
+    if (parts.length) screen.print(dim(`  attached: ${paths.filter((p) => parts.some((x) => x.startsWith(`[@${p.replace(/^\/work\//, "").replace(/^\.\//, "")}`))).map((p) => "@" + p).join(", ")}`));
+    return parts.length ? `${msg}\n\n${parts.join("\n\n")}` : msg;
   }
   async function forwardCmd(args) {
     try {
@@ -475,6 +502,7 @@ export async function runTUI(o) {
     if (/^\/apply$/i.test(msg)) { if (folder) { const l = await runner.diff(); showDiff(l); await applyFlow(l); } else screen.print(dim("  no folder mounted")); msg = null; continue; }
     if (/^\/\S*$/.test(msg)) { out.write(yellow(`unknown command ${msg}; /help lists them`) + "\n"); msg = null; continue; }
     if (note) { msg += note; note = ""; }
+    msg = await attachMentions(msg);
     st.phase = "thinking"; st.interrupts = 0; screen.show(); keysOn();
     try { await runner.send(msg); } finally { keysOff(); }
     await offerForwards();
