@@ -132,6 +132,7 @@ async function copyOut(s, o, inputs) {
 
 function renderer(o) {
   let last = null;
+  const streamS = { step: null, buf: "", lines: 0 };   // live output of the step running now (step.output events)
   return (ev) => {
     switch (ev.type) {
       case "ready": err(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s`)); break;
@@ -145,11 +146,21 @@ function renderer(o) {
         if (body) err(dim(excerpt(body, o.verbose ? 60 : 8)));
         break;
       }
+      case "step.output": {   // a run's output as it comes, to stderr (whole lines, up to 200 per step)
+        if (streamS.step !== ev.step) Object.assign(streamS, { step: ev.step, buf: "", lines: 0 });
+        streamS.buf += ev.text;
+        const parts = streamS.buf.split("\n"); streamS.buf = parts.pop();
+        for (const l of parts) if (streamS.lines++ < 200) err(dim("  ┆ " + l));
+        break;
+      }
       case "step.end": {
         const ok = ev.exit === 0;
+        const streamed = streamS.step === ev.step && streamS.lines > 0;
+        if (streamed && streamS.buf && streamS.lines++ < 200) err(dim("  ┆ " + streamS.buf));
+        streamS.step = null;
         const out = String(ev.output || "").replace(/\n?\[exit -?\d+\]\s*$/, "");
         err((ok ? dim : red)(`  exit ${ev.exit ?? "?"} · ${ev.ms} ms`));
-        if (out.trim() && ev.tool === "run") err(excerpt(out, o.verbose ? 80 : 6, "  ", ev.spill ? `, full output in ${ev.spill}` : ""));
+        if (out.trim() && ev.tool === "run" && !streamed) err(excerpt(out, o.verbose ? 80 : 6, "  ", ev.spill ? `, full output in ${ev.spill}` : ""));
         break;
       }
       case "image": err(cyan(`  image: /work/${ev.path.replace(/^\/work\//, "")}`)); break;

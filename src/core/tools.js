@@ -3,7 +3,7 @@ const fn = (name, description, properties, required = Object.keys(properties)) =
   ({ type: "function", function: { name, description, parameters: { type: "object", properties, required, additionalProperties: false } } });
 
 export const TOOLS = [
-  fn("run", "Run code in the Linux sandbox (Alpine; cwd /work; bash, python3, jq, GNU tools; no network). " +
+  fn("run", "Run code in the Linux sandbox (Alpine; cwd /work; bash, python3, jq, GNU tools; pip and curl work). " +
     "Long output is cut; the full text is saved to the file named in the result, so you can grep or head it.", {
     lang: { type: "string", enum: ["sh", "py"], description: "sh = a bash script, py = a python3 script" },
     code: { type: "string", description: "the script to run" },
@@ -23,12 +23,12 @@ export const TOOLS = [
 ];
 
 /** Execute one tool call against the sandbox. Returns { text (for the model), exit, spill?, full?, ms }. */
-export async function execTool(box, name, args) {
+export async function execTool(box, name, args, { onOutput = null } = {}) {   // onOutput: a run's output as it comes
   const t = performance.now();
   switch (name) {
     case "run": {
       if (typeof args.code !== "string" || !args.code.trim()) return { text: "error: code is empty", exit: 2, ms: 0 };
-      const r = await box.run(args.code, args.lang === "py" ? "py" : "sh");
+      const r = await box.run(args.code, args.lang === "py" ? "py" : "sh", { onOutput });
       const head = r.timedOut ? "[timed out]\n" : "";
       return { text: `${head}${r.output || "(no output)"}\n[exit ${r.exitCode}]`, exit: r.exitCode, spill: r.spill, full: r.full, ms: r.ms };
     }

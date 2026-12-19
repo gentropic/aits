@@ -4,7 +4,7 @@
 //   s.send("fix the failing test");
 //   for await (const ev of s.events) { ... }      // or s.on(ev => ...)
 //
-// Events: {type: "thinking"|"text"|"step.start"|"step.end"|"image"|"coach"|"status"|"check"|"approval.request"
+// Events: {type: "thinking"|"text"|"step.start"|"step.output"|"step.end"|"image"|"coach"|"status"|"check"|"approval.request"
 //          |"idle"|"done"|"interrupted"|"error", ...}. No terminal, no I/O of its own: front ends render events.
 import { appendFileSync } from "node:fs";
 import { open as openSandbox } from "../sandbox/unkernel.js";
@@ -219,7 +219,7 @@ export class Session {
           const step = ++this.state.step;
           this.#emit({ type: "step.start", step, tool: name, args });
           let res;
-          try { res = await execTool(this.box, name, args); }
+          try { res = await execTool(this.box, name, args, { onOutput: (text) => this.#emit({ type: "step.output", step, text }) }); }
           catch (e) { res = { text: `error: ${e.message || e}`, exit: 1 }; }
           if ((name === "edit" || name === "write") && res.exit === 0) this.state.files.add(args.path);
           this.#emit({ type: "step.end", step, tool: name, exit: res.exit, output: res.text, spill: res.spill || null, ms: Math.round(res.ms || 0) });

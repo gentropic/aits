@@ -259,7 +259,9 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
     folder,
     get openMs() { return openMs; },
     /** Run a script in a fresh machine. Returns {exitCode, output (clipped), full, spill, ms, timedOut}. */
-    async run(code, lang = "sh", { timeoutS = 120, asRoot = false, cwd: fixed = null } = {}) {   // cwd: run there, remember nothing (the check)
+    /** Run a script. onOutput(text): what it prints, as it prints it (polled every 300 ms), for front ends that show
+     *  progress; the result still carries everything. */
+    async run(code, lang = "sh", { timeoutS = 120, asRoot = false, cwd: fixed = null, onOutput = null } = {}) {   // cwd: run there, remember nothing (the check)
       let dir = fixed || cwd;
       let py = lang === "py" || lang === "python", argv = [];
       if (!py && !asRoot) {   // `python3 file.py args` alone: the warm Python runs it (no 10-20 s of imports)
@@ -277,6 +279,20 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
       const id = ++spills;
       const t = performance.now();
       runChanged = new Set();
+      // the output goes to files in the session's /tmp (host-side, so we can watch them grow): a process left running
+      // in the background keeps a valid place to write (the call's own pipe would give it EPIPE once the call ended, and
+      // python's http.server then drops every request it tries to log: LFM3's serve runs, 2026-12-18)
+      const outF = `/.aits/out-${id}`, errF = `/.aits/err-${id}`;
+      tmp.writeFile(outF, ""); tmp.writeFile(errF, "");
+      const readF = (f) => { try { return Buffer.from(tmp.readFile(f)); } catch { return Buffer.alloc(0); } };
+      const seen = { [outF]: 0, [errF]: 0 };
+      const poll = () => {
+        for (const f of [outF, errF]) {
+          const b = readF(f);
+          if (b.length > seen[f]) { const chunk = b.subarray(seen[f]).toString("utf8"); seen[f] = b.length; try { onOutput(chunk); } catch { } }
+        }
+      };
+      const streamer = onOutput ? setInterval(poll, 300) : null;
       let r;
       try {
         r = await withMachine(async (vm) => {
@@ -284,23 +300,23 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
           if (py) {
             const file = py === "file" ? (argv[0].startsWith("/") ? argv[0] : `${dir}/${argv[0]}`) : `/tmp/.aits/run-${id}.py`;
             if (py !== "file") tmp.writeFile(`/.aits/run-${id}.py`, code);
-            const req = JSON.stringify({ file, cwd: dir, argv: py === "file" ? [file, ...argv.slice(1)] : [file], out: "/run/aits/out", err: "/run/aits/err" });
+            const req = JSON.stringify({ file, cwd: dir, argv: py === "file" ? [file, ...argv.slice(1)] : [file], out: `/tmp${outF}`, err: `/tmp${errF}` });
             return vm.exec("/usr/bin/timeout", [String(timeoutS), "/bin/sh", "-c",
-              'printf "%s\\n" "$1" > /run/aits/req; code=$(cat /run/aits/done); cat /run/aits/out; cat /run/aits/err >&2; exit $code', "sh", req], opts);
+              'printf "%s\\n" "$1" > /run/aits/req; code=$(cat /run/aits/done); exit $code', "sh", req], opts);
           }
           // sh: start in the remembered directory; record where it ended (the trap runs on every exit)
           tmp.writeFile(`/.aits/run-${id}.sh`, `cd ${q(dir)} 2>/dev/null || cd /work\ntrap 'pwd > /tmp/.aits/cwd 2>/dev/null' EXIT\n${code}\n`);
-          // output to files in the machine, read back at the end: a process left running in the background (a server
-          // started with &) keeps a valid place to write. With the call's own pipe it would get EPIPE once the call ended,
-          // and python's http.server then drops every request it tries to log (LFM3's serve runs, 2026-12-18).
-          const res = await vm.exec("/bin/bash", ["-c", 'o=/run/aits/out-$2 e=/run/aits/err-$2; /usr/bin/timeout "$3" /bin/bash "$1" > "$o" 2> "$e" < /dev/null; ' +
-            'c=$?; cat "$o"; cat "$e" >&2; rm -f "$o" "$e"; exit $c', "sh", `/tmp/.aits/run-${id}.sh`, String(id), String(timeoutS)], opts);
+          const res = await vm.exec("/usr/bin/timeout", [String(timeoutS), "/bin/bash", "-c", '/bin/bash "$1" > "$2" 2> "$3" < /dev/null',
+            "sh", `/tmp/.aits/run-${id}.sh`, `/tmp${outF}`, `/tmp${errF}`], opts);
           try { const d = Buffer.from(tmp.readFile("/.aits/cwd")).toString().trim(); if (d.startsWith("/") && !fixed) cwd = d; } catch { }
           return res;
         }, { keep: true });
       } catch (e) { r = { exitCode: null, stdout: "", stderr: String(e.message || e) }; }
-      for (const f of [`/.aits/run-${id}.py`, `/.aits/run-${id}.sh`]) try { tmp.rm(f, { force: true }); } catch { }
-      let full = (r.stdout || "") + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "");
+      if (streamer) { clearInterval(streamer); poll(); }
+      const stdout = readF(outF).toString("utf8") + (r.stdout || ""), stderr = readF(errF).toString("utf8") + (r.stderr || "");
+      // a kept machine may still be writing into them (that's the point); otherwise they go
+      for (const f of [`/.aits/run-${id}.py`, `/.aits/run-${id}.sh`, ...(kept ? [] : [outF, errF])]) try { tmp.rm(f, { force: true }); } catch { }
+      let full = stdout + (stderr ? (stdout ? "\n" : "") + stderr : "");
       const k = keepNote; keepNote = null;   // tell the model (and the person) when the machine starts or stops being kept
       if (k?.started) full += `${full ? "\n" : ""}[still running after this call, so this machine is kept for the next ones: ${k.started.join("; ").slice(0, 200)}]`;
       else if (k?.ended) full += `${full ? "\n" : ""}[nothing is running any more: each call gets a fresh machine again]`;

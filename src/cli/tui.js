@@ -165,6 +165,12 @@ export async function runTUI(o) {
   const tick = setInterval(() => { st.spin++; if (st.phase !== "idle") screen.setStatus(statusLine()); }, 120);
 
   const approvals = [];
+  const STREAM_MAX = 200;
+  const stream = { step: null, buf: "", lines: 0, cut: false };
+  const streamLine = (l) => {
+    if (stream.lines >= STREAM_MAX) { if (!stream.cut) { stream.cut = true; screen.print(dim("  ┆ … (more; o shows the full output when the step ends)")); } return; }
+    stream.lines++; screen.print(dim("  ┆ ") + l);
+  };
   const onEvent = (ev) => {
     switch (ev.type) {
       case "ready": st.model = ev.model; screen.print(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s · images: ${term.images}`)); break;
@@ -181,11 +187,27 @@ export async function runTUI(o) {
         else screen.print(cyan(`▸ ${ev.step} ${tool}`));
         break;
       }
+      case "step.output": {   // a run's output as it comes (long builds, installs): whole lines, up to STREAM_MAX of them
+        if (stream.step !== ev.step) Object.assign(stream, { step: ev.step, buf: "", lines: 0, cut: false });
+        stream.buf += ev.text;
+        const parts = stream.buf.split("\n"); stream.buf = parts.pop();
+        for (const l of parts) streamLine(l);
+        break;
+      }
       case "step.end": {
         st.phase = "thinking"; st.lastSpill = ev.spill;
         const body = String(ev.output || "").replace(/\n?\[exit -?\d+\]\s*$/, "");
+        const streamed = stream.step === ev.step && stream.lines > 0;
+        if (streamed && stream.buf) { streamLine(stream.buf); stream.buf = ""; }
         screen.print((ev.exit === 0 ? dim : red)(`  exit ${ev.exit ?? "?"} · ${ev.ms} ms`));
-        if (ev.tool === "run" && body.trim()) screen.print(block(body, o.verbose ? 60 : 10, "  │ ", (l) => l));
+        if (ev.tool === "run" && body.trim()) {
+          if (!streamed) screen.print(block(body, o.verbose ? 60 : 10, "  │ ", (l) => l));
+          else {   // already shown as it came: only aits' own notes (the machine kept, a timeout) still need saying
+            const notes = body.split("\n").filter((l) => /^\[(still running|nothing is running|timed out)/.test(l));
+            if (notes.length) screen.print(block(notes.join("\n"), 4, "  │ ", (l) => l));
+          }
+        }
+        stream.step = null;
         break;
       }
       case "image": showImage(ev.path); break;
