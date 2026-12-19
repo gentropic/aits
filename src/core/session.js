@@ -15,13 +15,11 @@ import { coachHint } from "./coach.js";
 import { resultText } from "./mcp.js";
 import { pipget } from "./pip.js";
 
-// D-draft from the prompt study (docs/prompt-study/round2): best for LFM3, equal for Haiku, a quarter of the old
-// prompt's length. The inventory lists what the sandbox really has (keep it in step with unkernel.js PACKAGES).
-const SYSTEM = `You work in an Alpine Linux sandbox (cwd /work). Installed: bash, GNU tools, jq, git, rg, sqlite3, dot, tree, node,
-ImageMagick, and python3 with numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, openpyxl, XlsxWriter, PyYAML,
-reportlab and Pillow; pip installs more from PyPI (wheels only). curl and wget reach the internet (the person approves each
-new site).
-Images saved under /work are shown to the person. Call done with a short summary when finished.`;
+// The prompt study (docs/prompt-study, rounds 1-3) took this down from 1,620 characters: the sandbox now handles every
+// habit the old rules fought (installs via pip, plt.show() saves, a machine is kept while something runs), the inventory
+// measured as nearly nothing, and the one-liner did as well. The images line stays because it's true in a way a model
+// can't guess: without it Haiku told the person "I can't display images, open the file" (5 of 5 plot runs, round 3).
+const SYSTEM = `You work in a Linux sandbox (cwd /work). Images saved under /work are shown to the person. Call done with a short summary when finished.`;
 
 /** Write a message to a host command's stderr; returns {} (spread into the command's result). */
 async function say(call, text) { try { const w = call.stderr.getWriter(); await w.write(text); w.releaseLock(); } catch { } return {}; }
