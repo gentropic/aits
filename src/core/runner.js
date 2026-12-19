@@ -15,6 +15,7 @@ import { findSkills, stageSkills, unstage, suggestSkills, SKILLS_NOTE } from "./
 import { findCommands, expandCommand } from "./commands.js";
 import { saveTaskFrom } from "./tasks.js";
 import { mcpConfig, McpHub } from "./mcp.js";
+import { hostIdentity, sandboxGitconfig } from "./gitid.js";
 
 const FOLDER_NOTE = "/work is the person's own project folder. Your changes stay in the sandbox until they review and apply them, so edit freely, but keep changes focused on the task.";
 const stripNote = (t) => String(t || "").replace(/\n\n\((Input files|The piped input).*$/s, "");
@@ -62,6 +63,11 @@ export class Runner {
       gate: (model, role) => this.#gate(model, role), on: (ev) => this.#onEvent(ev),
     });
     this.workerSpent = this.session.state.cost; this.coachSpent = this.session.state.coachCost;
+    // git commit works in the sandbox, as the person, with an aits trailer (gitid.js); a resumed session keeps its own
+    if (!this.o.bare) {
+      try { await this.session.box.read("/home/user/.gitconfig"); }
+      catch { try { await this.session.box.write("/home/user/.gitconfig", sandboxGitconfig(hostIdentity(this.project))); } catch { } }
+    }
     // a resumed session gets today's instructions and memory index (notes may have changed since it was saved)
     if (cp && this.session.transcript[0]?.role === "system") this.session.transcript[0].content = this.session.baseSystem + "\n" + this.#systemExtra();
   }
