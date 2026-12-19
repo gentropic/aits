@@ -8,6 +8,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, relative, sep } from "node:path";
 import { configDir } from "./ledger.js";
 import { frontmatter } from "./skills.js";
+import { pluginRoots } from "./plugins.js";
 
 function walk(dir, out = []) {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -24,6 +25,7 @@ export function findCommands(project) {
     project ? [join(resolve(project), ".aits", "commands"), "project"] : null,
     project ? [join(resolve(project), ".claude", "commands"), "project (.claude)"] : null,
     [join(configDir(), "commands"), "yours"],
+    ...pluginRoots("commands"),   // enabled plugins come last
   ].filter(Boolean);
   const out = new Map();
   for (const [root, source] of sources) {

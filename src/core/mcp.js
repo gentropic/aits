@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { configDir } from "./ledger.js";
+import { pluginServers } from "./plugins.js";
 
 const PROTOCOL = "2025-06-18";
 const readJSON = (p) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } };
@@ -21,6 +22,8 @@ export function mcpConfig(project) {
     const servers = readJSON(p)?.mcpServers;
     if (servers && typeof servers === "object") for (const [k, v] of Object.entries(servers)) if (/^[a-zA-Z0-9_-]+$/.test(k)) out[k] = v;
   }
+  // enabled plugins' servers, if the person approved them; a project's or your own of the same name wins
+  try { for (const [k, v] of Object.entries(pluginServers())) if (/^[a-zA-Z0-9_-]+$/.test(k) && !(k in out)) out[k] = v; } catch { }
   return out;
 }
 

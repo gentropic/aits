@@ -9,6 +9,9 @@ import { HELP, usage, collectInputs, inputNote } from "../src/cli/plain.js";
 if (process.argv[2] === "mcp" && process.argv.length === 3) {
   const { serveMCP } = await import("../src/daemon/mcp.js");
   await serveMCP();
+} else if (process.argv[2] === "plugin") {   // aits plugin add | list | remove | enable | disable | approve-mcp | revoke-mcp
+  const { pluginCli } = await import("../src/cli/plugin.js");
+  process.exitCode = await pluginCli(process.argv.slice(3));
 } else await cli();
 
 async function cli() {

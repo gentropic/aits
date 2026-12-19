@@ -11,6 +11,7 @@ import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, cpSync, rmS
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { configDir } from "./ledger.js";
+import { pluginRoots } from "./plugins.js";
 
 const MAX_SKILL_BYTES = 20 << 20;   // a skill folder bigger than this isn't staged (it's a mistake, or a dataset)
 
@@ -42,6 +43,7 @@ export function findSkills(project) {
     project ? [join(resolve(project), ".aits", "skills"), "project"] : null,
     project ? [join(resolve(project), ".claude", "skills"), "project (.claude)"] : null,
     [join(configDir(), "skills"), "yours"],
+    ...pluginRoots("skills"),   // enabled plugins come last
   ].filter(Boolean);
   const out = new Map();
   for (const [root, source] of sources) {
