@@ -22,6 +22,32 @@ export function writeConfig(patch) {
   return c;
 }
 
+// Approvals given "permanently" (the p answer, or by hand): config.allow = {command: [key, ...]}. A key is a site for
+// fetch (a pattern "*.example.com" covers it and its subdomains), a package for pip, server.tool for mcp; "*" = all.
+export function allowedForever(command, key) {
+  const list = readConfig().allow?.[command] || [];
+  return !!key && list.some((p) => p === key || p === "*" || (p.startsWith("*.") && (key === p.slice(2) || key.endsWith(p.slice(1)))));
+}
+export function allowForever(command, key) {
+  const allow = { ...(readConfig().allow || {}) };
+  allow[command] = [...new Set([...(allow[command] || []), key])].sort();
+  writeConfig({ allow });
+}
+/** ["command:key", ...] */
+export function allowList() { return Object.entries(readConfig().allow || {}).flatMap(([c, l]) => l.map((k) => `${c}:${k}`)); }
+/** Remove "command:key" (or every entry of a bare key). Returns what was removed. */
+export function unallow(entry) {
+  const allow = { ...(readConfig().allow || {}) }, gone = [];
+  const [c, k] = entry.includes(":") ? entry.split(/:(.*)/s) : [null, entry];
+  for (const cmd of Object.keys(allow)) {
+    if (c && cmd !== c) continue;
+    const keep = allow[cmd].filter((x) => { const hit = x === k; if (hit) gone.push(`${cmd}:${x}`); return !hit; });
+    if (keep.length) allow[cmd] = keep; else delete allow[cmd];
+  }
+  if (gone.length) writeConfig({ allow });
+  return gone;
+}
+
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const dayFile = (day = today()) => join(dataDir(), "spend", `${day}.json`);
 

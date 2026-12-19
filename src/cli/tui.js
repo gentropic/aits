@@ -134,6 +134,7 @@ const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (writ
           /model [name] (switch the worker mid-session) · /save-task [name] (this session as a ladder task)
           !cmd (run a command in the sandbox; the agent sees it, /undo takes it back) · /sh (a shell in the sandbox)
           /forward (/fw) [port | off [port]] (open a server running in the sandbox on this machine's 127.0.0.1)
+          /allow (the approvals kept for every session; /allow rm <command:key> takes one back)
           /exit (or /quit, /q, an empty line) · /help
 while it works: Esc stop after this step · c ask the coach · o show the last full output · s a shell in the machine of
           the step running now (you see its processes live) · Ctrl-C twice quits
@@ -218,7 +219,7 @@ export async function runTUI(o) {
         else { st.prompt = ev.prompt || st.prompt; st.soft = ev.soft; st.window = ev.window; st.cost = ev.cost; }
         break;
       case "pending": screen.print(dim(`  in the sandbox, not on disk: ${ev.summary} · /diff to see · /apply to write`)); break;
-      case "approval.request": approvals.push(ev); screen.print(yellow(`? ${ev.describe}  `) + bold(ev.always ? "y/n/a" : "y/n") + (ev.always ? dim("  (a = always, for this site, this session)") : "")); break;
+      case "approval.request": approvals.push(ev); screen.print(yellow(`? ${ev.describe}  `) + bold(ev.always ? "y/n/a/p" : "y/n") + (ev.always ? dim("  (a = always, this session · p = permanently, every session; /allow lists them)") : "")); break;
       case "interrupted": screen.print(yellow("  stopped")); break;
       case "error": screen.print(red(`error: ${ev.message}`)); break;
       case "done": {
@@ -251,9 +252,9 @@ export async function runTUI(o) {
     if (key.ctrl && key.name === "c") { if (++st.interrupts > 1) quit(130); screen.print(yellow("  stopping after this step (Ctrl-C again quits)")); runner.interrupt(); return; }
     if (approvals.length) {
       const a = approvals[0];
-      if (str === "y" || str === "n" || (str === "a" && a.always)) {
-        approvals.shift(); runner.approve(a.id, str === "a" ? "always" : str === "y");
-        screen.print(dim(`  ${str === "a" ? "approved, and from now on for this site" : str === "y" ? "approved" : "refused"}`));
+      if (str === "y" || str === "n" || ((str === "a" || str === "p") && a.always)) {
+        approvals.shift(); runner.approve(a.id, str === "a" ? "always" : str === "p" ? "forever" : str === "y");
+        screen.print(dim(`  ${str === "a" ? "approved, and for the rest of this session" : str === "p" ? "approved, and from now on in every session (config.json allow; /allow rm to undo)" : str === "y" ? "approved" : "refused"}`));
       }
       return;
     }
@@ -313,7 +314,7 @@ export async function runTUI(o) {
   const keysOff = () => input.busy(null);
   // the next message (with history), when the agent waits; null = quit
   // Tab: commands, then their arguments (model names; ports something listens on in the sandbox)
-  const COMMANDS = ["/apply", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
+  const COMMANDS = ["/allow", "/allow rm", "/apply", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
   const fw = { ports: [], announced: new Set() };   // what listens in the kept machine (as of the last turn); ports already offered
   const complete = (text) => {
     const at = text.match(/(^|\s)@([^\s@]*)$/);   // @path: files in the mounted folder (dirs end in /)
@@ -495,6 +496,14 @@ export async function runTUI(o) {
       msg = null; continue;
     }
     if (/^\/sh$/i.test(msg)) { await shell(); msg = null; continue; }
+    if (/^\/allow(\s|$)/i.test(msg)) {
+      const a = msg.trim().split(/\s+/);
+      try {
+        if (a[1] === "rm" && a[2]) { const gone = await runner.unallow(a[2]); screen.print(dim(gone.length ? `  removed ${gone.join(", ")}` : `  nothing matched ${a[2]}`)); }
+        else { const l = await runner.allowList(); screen.print(l.length ? l.map((x) => `  ${x}`).join("\n") + dim("\n  (~/.config/aits/config.json \"allow\"; /allow rm <entry> to take one back)") : dim("  nothing allowed permanently yet: answer p to an approval, or edit ~/.config/aits/config.json \"allow\"")); }
+      } catch (e) { screen.print(red(`  ${e.message}`)); }
+      msg = null; continue;
+    }
     if (/^\/(fw|forward)(\s|$)/i.test(msg)) { await forwardCmd(msg.trim().split(/\s+/).slice(1)); msg = null; continue; }
     if (msg.startsWith("!")) { const cmd = msg.slice(1).trim(); if (cmd) { await bang(cmd); await offerForwards(); } msg = null; continue; }
     if (/^\/memory$/i.test(msg)) { const idx = (await runner.memoryIndex()).trim(); screen.print(idx ? md(idx) : dim("  no project memory yet: it's written when a session ends (the coach curates it)")); msg = null; continue; }

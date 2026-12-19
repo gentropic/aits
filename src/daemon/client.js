@@ -106,6 +106,8 @@ export class RemoteRunner {
   }
   bang(cmd) { return this.#call("bang", cmd); }
   forward(port) { return this.#call("forward", port); }
+  allowList() { return this.#call("allowList"); }
+  unallow(entry) { return this.#call("unallow", entry); }
   unforward(port = null) { return this.#call("unforward", port); }
   forwards() { return this.#call("forwards"); }
   listening() { return this.#call("listening"); }

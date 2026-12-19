@@ -14,6 +14,7 @@ import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
 import { coachHint } from "./coach.js";
 import { resultText } from "./mcp.js";
 import { pipget } from "./pip.js";
+import { allowedForever, allowForever } from "./ledger.js";
 
 // The prompt study (docs/prompt-study, rounds 1-3) took this down from 1,620 characters: the sandbox now handles every
 // habit the old rules fought (installs via pip, plt.show() saves, a machine is kept while something runs), the inventory
@@ -134,7 +135,7 @@ export class Session {
   }
 
   /** Answer an approval.request. */
-  approve(id, yes) { const p = this.pendingApprovals.get(id); if (p) { this.pendingApprovals.delete(id); p(yes === "always" ? "always" : !!yes); } }
+  approve(id, yes) { const p = this.pendingApprovals.get(id); if (p) { this.pendingApprovals.delete(id); p(yes === "always" || yes === "forever" ? yes : !!yes); } }
 
   async close() { await this.box?.close(); this.events.close(); }
 
@@ -331,14 +332,15 @@ export class Session {
   async #approval(command, key, describe, canAlways) {
     const mode = this.opts.approve || (this.opts.interactive ? "ask" : "refuse");
     const k = `${command}:${key}`;
-    if (mode === "yes" || this.allowed.has(k)) return true;
+    if (mode === "yes" || this.allowed.has(k) || (canAlways && allowedForever(command, key))) return true;
     if (mode === "refuse") return "nobody";
     const id = `${command}-${Date.now()}`;
     const answer = await new Promise((resolve) => {
       this.pendingApprovals.set(id, resolve);
       this.#emit({ type: "approval.request", id, command, describe, always: canAlways });
     });
-    if (answer === "always") this.allowed.add(k);
+    if (answer === "always" || answer === "forever") this.allowed.add(k);
+    if (answer === "forever") { try { allowForever(command, key); } catch { } }   // config.json allow: every session from now on
     return !!answer;
   }
 

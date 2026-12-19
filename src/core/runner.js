@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { Session } from "./session.js";
 import { SessionStore } from "./store.js";
 import { changesOf, describe, apply } from "../sandbox/diff.js";
-import { readConfig, spentToday, addSpend, isPaid, CapError, money } from "./ledger.js";
+import { readConfig, spentToday, addSpend, isPaid, CapError, money, allowList, unallow } from "./ledger.js";
 import { instructions, memoryDir, memoryPrompt, curate } from "./memory.js";
 import { saveTaskFrom } from "./tasks.js";
 import { mcpConfig, McpHub } from "./mcp.js";
@@ -119,10 +119,14 @@ export class Runner {
     if (!yes) throw new CapError(spent, cap);
   }
 
-  approve(id, yes) {   // yes: true | false | "always" (a host command: allowed for that site for the rest of the session)
+  approve(id, yes) {   // yes: true | false | "always" (that site/package for the rest of the session) | "forever" (config.json allow)
     const p = this.approvals.get(id);
     if (p) { this.approvals.delete(id); p(!!yes); } else this.session.approve(id, yes);
   }
+
+  /** /allow: the approvals kept in config.json (["command:key"]), and removing one. */
+  allowList() { return allowList(); }
+  unallow(entry) { return unallow(entry); }
 
   /** Switch the worker model for the following turns (the conversation and files carry over). */
   setModel(name) {
