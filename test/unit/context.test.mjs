@@ -3,6 +3,7 @@ import "../helpers.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { view, nextMaskBefore, ledgerText } from "../../src/core/context.js";
+const nextMaskBeforeReal = nextMaskBefore;
 
 const transcript = () => [
   { role: "system", content: "sys" },
@@ -40,8 +41,18 @@ test("view appends a ledger to the message carrying it, and doesn't mutate the t
   assert.equal(t[1].content, "task");
 });
 
+test("nextMaskBefore: moves only when masking frees at least minFree of the budget (cache rebuilds are expensive)", () => {
+  const tool = (step, n) => ({ role: "tool", content: "x".repeat(n), _step: step });
+  const t = [{ role: "system", content: "s" }, { role: "user", content: "u" }, { role: "assistant", content: "" }, tool(1, 200),
+             { role: "assistant", content: "" }, tool(2, 200), { role: "assistant", content: "" }, tool(3, 200), { role: "assistant", content: "" }, tool(4, 200)];
+  assert.equal(nextMaskBefore(t, { soft: 1000, lastPrompt: 800 }), 0, "two small outputs free ~50 tokens: not worth a rebuild");
+  t[3] = tool(1, 4000); t[5] = tool(2, 4000);
+  assert.equal(nextMaskBefore(t, { soft: 1000, lastPrompt: 800 }), 7, "two big outputs free ~2000 tokens: mask");
+});
+
 test("nextMaskBefore: nothing under 70% pressure, keeps 2 above it, 1 above 100%, never moves back", () => {
   const t = transcript();   // tool messages at 3, 5, 7
+  const nextMaskBefore = (tr, o) => nextMaskBeforeReal(tr, { minFree: 0, ...o });   // the positions only; minFree has its own test
   assert.equal(nextMaskBefore(t, { soft: 1000, lastPrompt: 700 }), 0);
   assert.equal(nextMaskBefore(t, { soft: 1000, lastPrompt: 700, current: 4 }), 4);
   assert.equal(nextMaskBefore(t, { soft: 1000, lastPrompt: 800 }), 5, "keep the last 2 tool outputs");

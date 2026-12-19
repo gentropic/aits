@@ -20,6 +20,7 @@ function scripted(calls) {
     name: "scripted", spec: { soft: 30000, window: 131072 },
     async chat() {
       const c = calls[i++];
+      if (c.ramble) return { msg: { content: c.ramble }, usage: { prompt_tokens: 100, completion_tokens: 2048 }, finish: "length", ms: 1 };
       const tc = { id: `call_${i}`, type: "function", function: { name: c.name || "run", arguments: JSON.stringify(c.args) } };
       return { msg: { content: "", tool_calls: [tc] }, usage: { prompt_tokens: 100, completion_tokens: 10 }, finish: "tool_calls", ms: 1 };
     },
@@ -82,4 +83,18 @@ test("interactive: the 3rd identical run pauses and hands back to the person (no
     assert.ok(!s.transcript.some((m) => m.role === "tool" && /never/.test(m.content)));
     assert.equal(nudge(), before);                          // no model nudge: the person decides
   } finally { s.opts.interactive = false; if (typeof off === "function") off(); }
+});
+
+test("a reply cut off at the length limit keeps only its end in the transcript", { timeout: SANDBOX_TIMEOUT }, async () => {
+  const ramble = "I think " + "the import system works like this, ".repeat(200) + "so I will rename the file.";
+  s.worker = scripted([{ ramble }, { name: "done", args: { summary: "ok" } }]);
+  await s.send("ramble test");
+  const a = s.transcript.filter((m) => m.role === "assistant").at(-2).content;
+  assert.ok(a.length < 600, `kept ${a.length} chars`);
+  assert.match(a, /^\[aits: \d+ characters of this reply were dropped/);
+  assert.match(a, /so I will rename the file\.$/);
+  const short = "a short plan";
+  s.worker = scripted([{ ramble: short }, { name: "done", args: { summary: "ok" } }]);
+  await s.send("short ramble");
+  assert.equal(s.transcript.filter((m) => m.role === "assistant").at(-2).content, short);
 });

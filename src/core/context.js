@@ -3,7 +3,8 @@
 // FastFlowLM only reuses a cache when the new prompt starts with an earlier prompt verbatim. So nothing already sent
 // may change on a later call:
 // - masking is sticky and rare: when the context passes 70% of the soft budget, every tool output except the last
-//   few is masked at once (full text stays in the sandbox at its spill path), and stays masked
+//   few is masked at once (full text stays in the sandbox at its spill path), and stays masked; and only when that
+//   frees a real share of the budget (minFree), since each change costs a full re-read of the prompt
 // - the ledger (task, files touched, check result) is attached to a message once and stays there; a new one is
 //   attached only when it changes or every LEDGER_EVERY steps, so the goal never scrolls away
 
@@ -23,13 +24,24 @@ export function view(transcript, { maskBefore = 0 } = {}) {
   });
 }
 
-/** Where masking should start now (only ever moves forward). keep = tool outputs left unmasked once it kicks in. */
-export function nextMaskBefore(transcript, { soft, lastPrompt, current = 0, keep = 2 }) {
+/** Where masking should start now (only ever moves forward). keep = tool outputs left unmasked once it kicks in.
+ *  minFree: move only if it frees at least that share of the soft budget (~4 chars a token). Any change to what was
+ *  sent throws away FastFlowLM's whole KV cache, so masking that frees little costs more than it saves: in the long
+ *  study (2026-12-19) LFM3's context was ~90% its own text, masking moved on every call past 70% and freed almost
+ *  nothing, and the masked arm ran 2x slower per call (111 s vs 54 s at 30-40K). */
+export function nextMaskBefore(transcript, { soft, lastPrompt, current = 0, keep = 2, minFree = 0.15 }) {
   const pressure = soft ? lastPrompt / soft : 0;
   if (pressure <= 0.7) return current;
   const toolIdx = transcript.map((m, i) => (m.role === "tool" ? i : -1)).filter((i) => i >= 0);
   const k = pressure > 1 ? 1 : keep;
-  return Math.max(current, toolIdx.length > k ? toolIdx[toolIdx.length - k] : 0);
+  const next = Math.max(current, toolIdx.length > k ? toolIdx[toolIdx.length - k] : 0);
+  if (next === current || !minFree) return next;
+  let freed = 0;
+  for (let i = current; i < next; i++) {
+    const m = transcript[i];
+    if (m.role === "tool" && m._step) freed += Math.max(0, String(m.content ?? "").length - 100) / 4;
+  }
+  return freed >= minFree * soft ? next : current;
 }
 
 /** The ledger: what the harness knows for sure. No step counter in it, so it only changes when something happens. */

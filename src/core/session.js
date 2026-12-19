@@ -63,6 +63,7 @@ class Queue {
   }
 }
 
+const CUT_KEEP = 400;   // characters of a cut-off reply kept in the transcript
 // commands that may change state, so repeating them silently can be legit (see #stuck)
 const WRITES = /(^|[^0-9&])>|\b(tee|mv|cp|rm|touch|mkdir|ln|chmod|truncate|pip|apk|git|curl|wget)\b|\bsed\s+-i/;
 
@@ -191,7 +192,11 @@ export class Session {
                                ...(r.msg._raw ? { _raw: r.msg._raw } : {}), reasoning: r.msg.reasoning || undefined });
         this.#status(r);
         if (!r.msg.tool_calls && /^(length|max_tokens)$/.test(r.finish || "")) {
-          // cut off mid-ramble: not an answer. Say so and let it act (a small model will otherwise plan forever)
+          // cut off mid-ramble: not an answer. Say so and let it act (a small model will otherwise plan forever).
+          // Keep only the end of it: in the long study LFM3's cut-off essays were ~90% of its context, repeated
+          // near-verbatim, and never read again. Still the newest message, so trimming it costs no cache.
+          const cut = this.transcript.at(-1), text = cut.content || "";
+          if (text.length > CUT_KEEP + 200) cut.content = `[aits: ${text.length - CUT_KEEP} characters of this reply were dropped (cut off at the length limit); its end:]\n...${text.slice(-CUT_KEEP)}`;
           this.transcript.push({ role: "user", content: "[aits] Your reply was cut off at the length limit before you called a tool. Keep planning to a few lines; act with a tool call now." });
           this.#emit({ type: "status", note: "reply cut at the token limit", model: this.worker.name, step: this.state.step });
           continue;
