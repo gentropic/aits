@@ -93,6 +93,36 @@ money, as in round 1: the inventory saves it exploring. The prompt's job has shr
 used to try to do ("never install", "plt.show() shows nothing", "nothing keeps running") is now done by the
 sandbox, and the habits it fought simply work.
 
+### 3b: the minimal prompt (F)
+
+After round 3, aits switched to a 134-character prompt (b486533): C-tiny plus the images line, which was the one thing
+C-tiny lacked that the transcripts showed mattered.
+
+```
+You work in a Linux sandbox (cwd /work). Images saved under /work are shown to the person. Call done with a short summary when finished.
+```
+
+Same 15 tasks, same sandbox, run afterwards (LFM3 2 per cell, Haiku 5):
+
+| model | prompt | passed | median steps | median s | failed calls/run | cost | "I can't display images" (plot + seaborn runs) |
+|---|---|---|---|---|---|---|---|
+| lfm3 | C tiny | 28/30 | 4.5 | 31 | 1.07 | – | 0/4 |
+| lfm3 | E current | 26/30 | 3 | 28 | 1.33 | – | 0/4 |
+| lfm3 | **F minimal** | **23/30** | 3 | 22 | **0.70** | – | 0/4 |
+| haiku | C tiny | 75/75 | 2 | 8 | 0.16 | $0.039 | **10/10** |
+| haiku | E current | 75/75 | 2 | 7 | 0.12 | $0.037 | 2/10 |
+| haiku | **F minimal** | **75/75** | 2 | 7 | 0.17 | $0.038 | **0/10** |
+
+- **Haiku:** the same everywhere on passes, steps and cost. What the images line does shows in what it *says*:
+  without it (C) Haiku ended every plot and heatmap with "I can't display images inline, so you'll need to open the
+  file", which is false (aits showed the image right above). With it, that's gone (0/10 under F).
+- **LFM3:** 23/30 under F against 26-28. Its new failures were plain mistakes: api worked end to end but saved the
+  response as response.json instead of resp.json (twice), and yaml copied the YAML file to config.json without
+  converting it (twice), tasks C-tiny (just as short) passed twice each. With 2 runs per cell that gap is within
+  chance; it would take ~6 runs per cell to tell 23 from 28 apart. Its failed calls were the lowest of the three (0.70).
+- **Verdict:** keep F. For Haiku it's strictly better (no false claim, same cost); for LFM3 there's no sign the
+  missing inventory or network line is what failed, and the habits those lines once fought are the sandbox's job now.
+
 ![missing](fig-missing.png)
 
 *What the models reached for that wasn't there: only the two packages the new tasks are about, which pip then
