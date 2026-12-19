@@ -75,6 +75,11 @@ while True:
         continue
     pid = os.fork()
     if pid == 0:
+        try:   # the host kills this pid (and below) if the run times out (unkernel.js KILL_RUN)
+            with open(f"{RUN}/child", "w") as f:
+                f.write(str(os.getpid()))
+        except OSError:
+            pass
         try:
             serve(json.loads(line))
         except BaseException:   # serve() failed before reporting: report it, or the caller waits out its timeout
@@ -87,3 +92,7 @@ while True:
         finally:
             os._exit(0)
     os.waitpid(pid, 0)
+    try:
+        open(f"{RUN}/child", "w").close()
+    except OSError:
+        pass

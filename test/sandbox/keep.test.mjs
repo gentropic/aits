@@ -93,7 +93,7 @@ test("a second server shows up in listening(); unforward closes one door", T, as
 // The warm Python's parent waits for each forked child before taking the next request. In a kept machine, a py run that
 // timed out leaves its child running (its args match the baseline pyd process, so it isn't seen as left over), and the
 // next py run then waits behind it.
-test("a timed-out py run in a kept machine doesn't block the next py run", { ...T, todo: "pyd waits for the timed-out child; the next py run hangs until it ends" }, async () => {
+test("a timed-out py run in a kept machine doesn't block the next py run", { ...T }, async () => {
   const t = await py("import time; time.sleep(25)", { timeoutS: 2 });
   assert.equal(t.exitCode, 124);
   const t0 = performance.now();

@@ -116,7 +116,7 @@ test("`python3 file.py args` from sh: argv, cwd, the script's dir on sys.path, c
 });
 
 // See test/unit/pyline.test.mjs: PY_LINE lets a newline through as an argument separator.
-test("two python3 lines in one sh call both run", { ...T, todo: "PY_LINE routes 'python3 a.py\\npython3 b.py' as one warm run of a.py" }, async () => {
+test("two python3 lines in one sh call both run", { ...T }, async () => {
   await sh("echo 'print(\"A\")' > /work/a1.py; echo 'print(\"B\")' > /work/b1.py");
   const r = await sh("python3 a1.py\npython3 b1.py");
   assert.equal(r.full.trim(), "A\nB");
@@ -144,7 +144,7 @@ test("timeout: exit 124, timedOut, partial output kept", T, async () => {
 // BUG (found by this suite): when `timeout` fires, the script's foreground child (here `sleep 8`) survives, so the call
 // reports "[still running after this call, so this machine is kept ...: a background shell job]" and the machine is
 // kept until the sleep ends on its own. The model is told something is running in the background that it never started.
-test("timeout: nothing is left running after a timed-out sh call", { ...T, todo: "a timed-out sh call's children survive and keep the machine" }, async () => {
+test("timeout: nothing is left running after a timed-out sh call", { ...T }, async () => {
   try {
     const r = await sh("echo before; sleep 8", { timeoutS: 2 });
     assert.equal(r.exitCode, 124);

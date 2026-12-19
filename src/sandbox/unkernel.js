@@ -65,6 +65,14 @@ async function procs(vm) {
     .filter((p) => !p.args.startsWith("[") && !p.stat.startsWith("Z") && !p.args.startsWith("/bin/ps "));
 }
 async function leftovers(vm) { return (await procs(vm)).filter((p) => !BASELINE.has(p.args)); }
+// A timed-out run must leave nothing behind (coreutils' timeout doesn't reach a script's children under unkernel, and a
+// stuck py child would block the warm Python's next request): kill every process carrying the run's AITS_RUN tag (sh
+// runs: it's in their environment from the start), the warm Python's forked child (it writes its pid to
+// /run/aits/child), and everything below them.
+const KILL_RUN = 'k() { for c in $(ps -o pid,ppid | awk -v p="$1" \'$2==p{print $1}\'); do k "$c"; done; kill -9 "$1" 2>/dev/null; }; ' +
+  'for p in /proc/[0-9]*; do tr "\\0" "\\n" < "$p/environ" 2>/dev/null | grep -qx "AITS_RUN=$1" && k "${p#/proc/}"; done; ' +
+  '[ -s /run/aits/child ] && k "$(cat /run/aits/child)"; [ -f /run/aits/child ] && : > /run/aits/child; true';   // never create it as root
+const killRun = (vm, id) => vm.exec("/bin/sh", ["-c", KILL_RUN, "sh", String(id)], { user: "root" }).catch(() => {});
 
 const snapPath = (name) => join(cacheDir(), `${name}.snap`);
 
@@ -158,7 +166,9 @@ export function clip(text, spillPath) {
 }
 const IMAGE = /\.(png|jpe?g|gif|svg)$/i;
 // `python3 file.py args`, optionally after one `cd dir &&` / `cd dir;`, and nothing else (no pipes, redirects, $...)
-const PY_LINE = /^\s*(?:cd\s+([^\s;&|<>`$]+)\s*(?:&&|;)\s*)?python3?\s+([^\s;&|<>`$]+\.py)((?:\s+[^\s;&|<>`$]+)*)\s*$/;
+// spaces and tabs only between the words: a newline means a second command, which the shell must run (two python3 lines
+// in one script once ran as a single warm call of the first, with the second as its arguments)
+const PY_LINE = /^[ \t]*(?:cd[ \t]+([^\s;&|<>`$]+)[ \t]*(?:&&|;)[ \t]*)?python3?[ \t]+([^\s;&|<>`$]+\.py)((?:[ \t]+[^\s;&|<>`$]+)*)[ \t]*$/;
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 /** A host folder with the MemoryFs calls the box uses (readFile, writeFile, stat), for mounts like /memory. */
 function hostDir(dir) {
@@ -296,18 +306,21 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
       let r;
       try {
         r = await withMachine(async (vm) => {
-          const opts = { cwd: "/work", env: ENV, maxBuffer: 16 << 20, ...(asRoot ? { user: "root" } : {}) };
+          const opts = { cwd: "/work", env: { ...ENV, AITS_RUN: String(id) }, maxBuffer: 16 << 20, ...(asRoot ? { user: "root" } : {}) };
           if (py) {
             const file = py === "file" ? (argv[0].startsWith("/") ? argv[0] : `${dir}/${argv[0]}`) : `/tmp/.aits/run-${id}.py`;
             if (py !== "file") tmp.writeFile(`/.aits/run-${id}.py`, code);
             const req = JSON.stringify({ file, cwd: dir, argv: py === "file" ? [file, ...argv.slice(1)] : [file], out: `/tmp${outF}`, err: `/tmp${errF}` });
-            return vm.exec("/usr/bin/timeout", [String(timeoutS), "/bin/sh", "-c",
+            const res = await vm.exec("/usr/bin/timeout", [String(timeoutS), "/bin/sh", "-c",
               'printf "%s\\n" "$1" > /run/aits/req; code=$(cat /run/aits/done); exit $code', "sh", req], opts);
+            if (res.exitCode === 124) await killRun(vm, id);
+            return res;
           }
           // sh: start in the remembered directory; record where it ended (the trap runs on every exit)
           tmp.writeFile(`/.aits/run-${id}.sh`, `cd ${q(dir)} 2>/dev/null || cd /work\ntrap 'pwd > /tmp/.aits/cwd 2>/dev/null' EXIT\n${code}\n`);
           const res = await vm.exec("/usr/bin/timeout", [String(timeoutS), "/bin/bash", "-c", '/bin/bash "$1" > "$2" 2> "$3" < /dev/null',
             "sh", `/tmp/.aits/run-${id}.sh`, `/tmp${outF}`, `/tmp${errF}`], opts);
+          if (res.exitCode === 124) await killRun(vm, id);
           try { const d = Buffer.from(tmp.readFile("/.aits/cwd")).toString().trim(); if (d.startsWith("/") && !fixed) cwd = d; } catch { }
           return res;
         }, { keep: true });

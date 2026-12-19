@@ -50,7 +50,7 @@ test("leaves anything shell-ish to the shell", { skip }, () => {
 
 // BUG (found by this suite): the args group uses \s+, which matches newlines, so a two-line script
 // "python3 s.py\npython3 t.py" is routed as ONE warm run of s.py with argv ["python3", "t.py"]; t.py never runs.
-test("a multi-line script of python3 lines is not routed as one call", { skip, todo: "PY_LINE's \\s+ in the args matches newlines" }, () => {
+test("a multi-line script of python3 lines is not routed as one call", { skip }, () => {
   assert.equal(PY_LINE.test("python3 s.py\npython3 t.py"), false);
   assert.equal(PY_LINE.test("python3 s.py\nls"), false);
 });
