@@ -51,6 +51,14 @@ test("a silent command (no output) is never blocked: appends can be legit", { ti
   assert.match(outs[3], /^3\b/);
 });
 
+test("a silent pipeline (no output, writes nothing) is a loop and gets blocked", { timeout: SANDBOX_TIMEOUT }, async () => {
+  const cmd = { lang: "sh", code: "printf 'a\\nb\\n' | grep -o 'zzz = ' 2>/dev/null | sort" };
+  s.worker = scripted([{ args: cmd }, { args: cmd }, { args: cmd }, { name: "done", args: { summary: "ok" } }]);
+  await s.send("silent pipeline");
+  const outs = s.transcript.filter((m) => m.role === "tool").slice(-4, -1).map((m) => m.content);
+  assert.match(outs[2], /Not run/);
+});
+
 test("the same command with a different output is not a loop (something changed)", { timeout: SANDBOX_TIMEOUT }, async () => {
   const cmd = { lang: "sh", code: "echo x >> /tmp/grow; wc -l < /tmp/grow" };
   s.worker = scripted([{ args: cmd }, { args: cmd }, { args: cmd }, { name: "done", args: { summary: "ok" } }]);
@@ -62,6 +70,7 @@ test("the same command with a different output is not a loop (something changed)
 test("interactive: the 3rd identical run pauses and hands back to the person (no nudge, no more calls)", { timeout: SANDBOX_TIMEOUT }, async () => {
   const cmd = { lang: "sh", code: "echo stuck-here" };
   const evs = []; const off = s.on((ev) => evs.push(ev));
+  const nudge = () => s.transcript.filter((m) => m.role === "user" && /stuck repeating/.test(m.content)).length, before = nudge();
   s.opts.interactive = true;
   try {
     s.worker = scripted([{ args: cmd }, { args: cmd }, { args: cmd }, { args: { lang: "sh", code: "echo never" } }]);
@@ -71,6 +80,6 @@ test("interactive: the 3rd identical run pauses and hands back to the person (no
     assert.ok(stuck, "a stuck event");
     assert.equal(stuck.command, "echo stuck-here"); assert.equal(stuck.times, 2);
     assert.ok(!s.transcript.some((m) => m.role === "tool" && /never/.test(m.content)));
-    assert.equal(s.transcript.filter((m) => m.role === "user" && /stuck repeating/.test(m.content) && m.content).length, 2);  // only the 2 from the headless test
+    assert.equal(nudge(), before);                          // no model nudge: the person decides
   } finally { s.opts.interactive = false; if (typeof off === "function") off(); }
 });

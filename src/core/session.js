@@ -63,6 +63,9 @@ class Queue {
   }
 }
 
+// commands that may change state, so repeating them silently can be legit (see #stuck)
+const WRITES = /(^|[^0-9&])>|\b(tee|mv|cp|rm|touch|mkdir|ln|chmod|truncate|pip|apk|git|curl|wget)\b|\bsed\s+-i/;
+
 export class Session {
   static async create(opts = {}) {
     const s = new Session(opts);
@@ -304,7 +307,8 @@ export class Session {
   }
   #stuck(args) {
     const prev = this.state.same.get(this.#cmdKey(args));
-    if (!prev || prev.n < 2 || /^\(no output\)/.test(prev.out)) return null;   // silent commands may be legit (appends)
+    // a silent command that can change something (an append, a move) may be legit to repeat; a silent pipeline is a loop
+    if (!prev || prev.n < 2 || (/^\(no output\)/.test(prev.out) && WRITES.test(String(args.code).replace(/[0-9]?>\s*\/dev\/null/g, "")))) return null;
     prev.n++;
     this.#emit({ type: "status", note: `loop: not running the same command a ${prev.n}th time`, model: this.worker.name, step: this.state.step });
     return `[aits] Not run: you already ran exactly this ${prev.n - 1} times and got the same output each time (it is above).`;
