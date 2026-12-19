@@ -55,33 +55,80 @@ export function pluginServers() {
   return out;
 }
 
+/** The plugins a marketplace folder lists (.claude-plugin/marketplace.json): [{name, path, description}]. */
+export function marketplace(dir) {
+  const m = readJSON(join(dir, ".claude-plugin", "marketplace.json"));
+  return (m?.plugins || []).filter((p) => p?.name).map((p) => {
+    const src = p.source, o = { name: p.name, description: p.description || "", path: null, remote: null };
+    if (typeof src === "string") o.path = src.replace(/^\.\//, "");
+    else if (src && typeof src === "object") {
+      // another repo: git-subdir {url, path, ref}, github {repo, path?, ref?}, url/git {url, ref?}
+      const url = src.url || (src.repo ? `https://github.com/${src.repo}.git` : null);
+      if (url && /^(https?:\/\/|git@|ssh:\/\/)/.test(url)) o.remote = { url, path: (src.path || "").replace(/^\.\//, ""), ref: src.ref || null };
+      else if (typeof src.path === "string") o.path = src.path.replace(/^\.\//, "");
+    }
+    return o;
+  });
+}
+
+function clone(url, dest, ref) {
+  execFileSync("git", ["clone", "--depth", "1", "--quiet", ...(ref ? ["--branch", ref] : []), url, dest], { stdio: ["ignore", "ignore", "pipe"], timeout: 180_000 });
+  rmSync(join(dest, ".git"), { recursive: true, force: true });
+}
+
+/** Inside a fetched repo or folder: the plugin's own folder. pick = "" (the root), a path ("plugins/x"), or a name in
+ *  its marketplace.json, whose source may be a folder there or another repo (fetched into `side`, one level only).
+ *  A marketplace without a pick says what it offers. */
+function pluginFolder(root, pick, side) {
+  const offer = marketplace(root);
+  if (!pick) {
+    const comp = components(root);
+    if (comp.skills || comp.commands || Object.keys(comp.mcp).length) return root;
+    if (offer.length) throw new Error(`this is a marketplace with ${offer.length} plugin(s); pick one with #name:\n` +
+      offer.map((p) => `  #${p.name}${p.description ? `  ${p.description.slice(0, 90)}` : ""}`).join("\n"));
+    return root;
+  }
+  const byPath = resolve(root, pick);
+  if (byPath.startsWith(resolve(root)) && existsSync(byPath) && statSync(byPath).isDirectory()) return byPath;
+  const listed = offer.find((p) => p.name === pick);
+  if (listed?.path) { const d = resolve(root, listed.path); if (d.startsWith(resolve(root)) && existsSync(d)) return d; }
+  if (listed?.remote) {
+    clone(listed.remote.url, side, listed.remote.ref);
+    const d = resolve(side, listed.remote.path || ".");
+    if (d.startsWith(resolve(side)) && existsSync(d) && statSync(d).isDirectory()) return d;
+    throw new Error(`${pick}: ${listed.remote.path} isn't in ${listed.remote.url}`);
+  }
+  if (listed) throw new Error(`${pick} is listed in the marketplace but its source isn't something aits can fetch`);
+  throw new Error(`no folder or marketplace plugin called ${pick}${offer.length ? `; the marketplace has: ${offer.map((p) => p.name).join(", ")}` : ""}`);
+}
+
 /**
- * Install from a git URL or a local folder. approveMcp(servers) -> boolean decides whether its MCP servers may run.
- * Returns {name, components, mcpApproved}.
+ * Install from a git URL or a local folder, optionally "#path/inside" or "#name" (a plugin of a marketplace repo).
+ * approveMcp(servers) -> boolean decides whether its MCP servers may run. Returns {name, components, mcpApproved}.
  */
 export async function addPlugin(source, { approveMcp = async () => false } = {}) {
   const tmp = join(pluginsDir(), `.incoming-${Date.now()}`);
   mkdirSync(pluginsDir(), { recursive: true });
+  const hash = source.lastIndexOf("#"), where = hash > 0 ? source.slice(0, hash) : source, pick = hash > 0 ? source.slice(hash + 1) : "";
   try {
-    if (/^(https?:\/\/|git@|ssh:\/\/)/.test(source) || /\.git$/.test(source)) {
-      execFileSync("git", ["clone", "--depth", "1", "--quiet", source, tmp], { stdio: ["ignore", "ignore", "pipe"], timeout: 120_000 });
-      rmSync(join(tmp, ".git"), { recursive: true, force: true });
-    } else {
-      const src = resolve(source);
-      if (!existsSync(src) || !statSync(src).isDirectory()) throw new Error(`no such folder: ${source}`);
+    if (/^(https?:\/\/|git@|ssh:\/\/)/.test(where) || /\.git$/.test(where)) clone(where, tmp);
+    else {
+      const src = resolve(where);
+      if (!existsSync(src) || !statSync(src).isDirectory()) throw new Error(`no such folder: ${where}`);
       cpSync(src, tmp, { recursive: true, filter: (p) => !/[\\/](\.git|node_modules)([\\/]|$)/.test(p) });
     }
-    const name = String(manifest(tmp).name || basename(source).replace(/\.git$/, "")).replace(/[^\w.-]+/g, "-");
-    const comp = components(tmp);
+    const from = pluginFolder(tmp, pick, `${tmp}-side`);
+    const name = String(manifest(from).name || basename(pick || where).replace(/\.git$/, "")).replace(/[^\w.-]+/g, "-");
+    const comp = components(from);
     if (!comp.skills && !comp.commands && !Object.keys(comp.mcp).length) throw new Error("this folder has no skills/, commands/ or .mcp.json: not a plugin");
     const dest = join(pluginsDir(), name);
     rmSync(dest, { recursive: true, force: true });
-    cpSync(tmp, dest, { recursive: true });
+    cpSync(from, dest, { recursive: true });
     const final = components(dest);   // paths now point at the installed copy
     const mcpApproved = Object.keys(final.mcp).length ? !!(await approveMcp(final.mcp)) : false;
     const r = registry(); r[name] = { source, enabled: true, mcpApproved, installed: new Date().toISOString() }; saveRegistry(r);
     return { name, components: final, mcpApproved };
-  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  } finally { for (const d of [tmp, `${tmp}-side`]) rmSync(d, { recursive: true, force: true }); }
 }
 
 export function removePlugin(name) {

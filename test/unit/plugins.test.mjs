@@ -37,3 +37,20 @@ test("a plugin's skills and commands show up; its MCP servers only once approved
 test("a folder with nothing in it isn't a plugin", async () => {
   await assert.rejects(addPlugin(mkdtempSync(join(tmpdir(), "aits-empty-"))), /not a plugin/);
 });
+
+test("a marketplace folder: no pick lists what it offers; #name and #path pick one", async () => {
+  const m = mkdtempSync(join(tmpdir(), "aits-market-"));
+  for (const n of ["alpha", "beta"]) {
+    mkdirSync(join(m, "plugins", n, "commands"), { recursive: true });
+    writeFileSync(join(m, "plugins", n, "commands", `${n}-cmd.md`), `Do ${n}`);
+  }
+  mkdirSync(join(m, ".claude-plugin"));
+  writeFileSync(join(m, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "m", plugins: [
+    { name: "alpha", description: "first", source: "./plugins/alpha" }, { name: "beta", source: { source: "github", path: "plugins/beta" } }] }));
+  await assert.rejects(addPlugin(m), /marketplace with 2 plugin\(s\)[\s\S]*#alpha[\s\S]*#beta/);
+  assert.equal((await addPlugin(`${m}#alpha`)).name, "alpha");
+  assert.equal((await addPlugin(`${m}#plugins/beta`)).name, "beta");
+  assert.ok(findCommands(null).some((c) => c.name === "alpha-cmd") && findCommands(null).some((c) => c.name === "beta-cmd"));
+  await assert.rejects(addPlugin(`${m}#gamma`), /no folder or marketplace plugin called gamma; the marketplace has: alpha, beta/);
+  removePlugin("alpha"); removePlugin("beta");
+});

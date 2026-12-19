@@ -1,6 +1,7 @@
 // Slash commands of your own: markdown files whose text becomes the message. Claude Code's format: optional frontmatter
 // (description, argument-hint), then the template; $ARGUMENTS is everything after the command, $1 $2 ... the words.
-// A file in a subfolder is a namespaced command: frontend/test.md = /frontend:test.
+// A file in a subfolder is a namespaced command: frontend/test.md = /frontend:test. Claude Code's !`command` (its output
+// put into the message) runs in the sandbox, in runner.expandCommand.
 //
 // Where, first wins: the project's .aits/commands, the project's .claude/commands, then ~/.config/aits/commands.
 // Never ~/.claude (Claude Code's own stays Claude Code's). The TUI's built-in commands always win over these.

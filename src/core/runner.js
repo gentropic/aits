@@ -76,7 +76,21 @@ export class Runner {
   skills() { return this.skillList.map(({ name, description, source }) => ({ name, description, source })); }
   /** Slash commands of your own (commands.js): the list, and the message one becomes (null: no such command). */
   commands() { return findCommands(this.project).map(({ name, description, hint, source }) => ({ name, description, hint, source })); }
-  expandCommand(name, args = "") { const c = findCommands(this.project).find((x) => x.name === name); return c ? expandCommand(c, args) : null; }
+  async expandCommand(name, args = "") {
+    const c = findCommands(this.project).find((x) => x.name === name);
+    if (!c) return null;
+    let text = expandCommand(c, args);
+    // Claude Code's !`command`: run it and put its output in the message. Here it runs IN THE SANDBOX (against /work),
+    // never on the host, and doesn't count as a turn
+    const calls = [...new Set([...text.matchAll(/!`([^`\n]+)`/g)].map((m) => m[1]))].slice(0, 10);
+    for (const cmd of calls) {
+      let out;
+      try { const r = await this.session.box.run(cmd, "sh", { timeoutS: 30 }); out = (r.output || "").trim() || "(no output)"; }
+      catch (e) { out = `(failed: ${e.message})`; }
+      text = text.split(`!\`${cmd}\``).join(out.length > 4000 ? out.slice(0, 4000) + "\n[... cut]" : out);
+    }
+    return text;
+  }
   #systemExtra() {
     const mcp = this.mcp.names.length ? `MCP tools (servers: ${this.mcp.names.join(", ")}): run "mcp" to list them with their exact names; "mcp help <name>" shows ` +
       `a tool's arguments and an example call to copy; "mcp call <name> '<json>'" calls it (in Python: import mcp; mcp.call("<name>", key=value)). ` +

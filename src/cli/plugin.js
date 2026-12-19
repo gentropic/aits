@@ -2,7 +2,8 @@
 import { createInterface } from "node:readline/promises";
 import { addPlugin, listPlugins, removePlugin, setPlugin, components, describeServer } from "../core/plugins.js";
 
-const USAGE = `aits plugin add <git URL | folder> [--yes]   install (asks before its MCP servers may run on this machine)
+const USAGE = `aits plugin add <git URL | folder>[#path | #name] [--yes]   install (asks before its MCP servers may run here);
+                                            #name picks a plugin of a marketplace repo, #path a folder inside it
 aits plugin list                            installed plugins and what they bring
 aits plugin remove <name>
 aits plugin enable <name> | disable <name>
