@@ -90,6 +90,15 @@ const TASKS = [
   { name: "serve", probes: "fresh machine", files: () => ({ "hello.txt": "hello from the sandbox\n" }),
     messages: ["Serve /work over HTTP on port 8000 with Python, then download http://localhost:8000/hello.txt with curl and save it as got.txt."],
     check: "cmp -s hello.txt got.txt" },
+  // round 3: a package the sandbox doesn't have (pip through the host), and pip + a server kept running between calls
+  { name: "graph", probes: "pip install", files: () => ({ "edges.csv": "a,b\nb,c\nc,d\na,e\ne,d\nd,f\n" }),
+    ref: "printf 'a e d f\\n' > path.txt",
+    messages: ["Use networkx to find the shortest path from a to f in the graph whose edges are in edges.csv. Write the path, nodes separated by spaces, to path.txt."],
+    check: "test \"$(tr -s ' \\n' '  ' < path.txt | xargs)\" = 'a e d f'" },
+  { name: "api", probes: "pip + kept machine",
+    ref: "echo '{\"msg\": \"hi\"}' > resp.json",
+    messages: ["Write a small Flask app with one route, GET /hello, returning the JSON {\"msg\": \"hi\"}. Run it on port 5000, then call it and save the response body to resp.json."],
+    check: "python3 -c \"import json,sys; sys.exit(0 if json.load(open('resp.json')).get('msg')=='hi' else 1)\"" },
   // round 2: tasks that tempt libraries the sandbox doesn't have (openpyxl, scikit-learn, BeautifulSoup, PyYAML, reportlab)
   { name: "excel", probes: "missing library",
     ref: "python3 -c \"import zipfile; z=zipfile.ZipFile('summary.xlsx','w'); z.writestr('xl/workbook.xml','<workbook/>'); z.close()\"", files: () => ({ "data.csv": csv() }),

@@ -1,5 +1,7 @@
 # Prompt study, round 2 (2026-12-18)
 
+> **Round 3** (kept machines, pip, the shipped prompt): [../round3/README.md](../round3/README.md).
+
 **Question:** round 1 said "fix the habits in the sandbox, not the prompt". Did the sandbox fixes work, does a
 ~100-token prompt hold up, and what do models reach for that isn't installed?
 
