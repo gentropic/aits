@@ -69,6 +69,14 @@ libraries imported. Things models habitually do just work:
 - **curl and wget reach the internet** through aits' `fetch`; each new site asks you: y / n / a (always, this
   session) / p (permanently: kept in `~/.config/aits/config.json` "allow", patterns like `*.github.com` allowed;
   `/allow` lists them, `/allow rm fetch:site` takes one back). Plain runs refuse unless `--yes` or allowed permanently.
+- **`websearch "query"`** searches the web from the sandbox (numbered title, URL and snippet; `--json`, `-n N`,
+  `--first`; in Python `import websearch; websearch.search("q", n=5)`). Results only, so no approval; reading a page
+  is still `curl`/`fetch`, which asks. The host does the search: with a ChatGPT-plan worker it asks the plan's own web
+  search first (a side request that counts against the plan, interactive sessions only unless `"chatgptBackground"`),
+  then [Tavily](https://docs.tavily.com/) (`~/.config/aits/keys/tavily.key` or `TAVILY_API_KEY`), then
+  [Brave Search](https://api-dashboard.search.brave.com/) (`brave.key` or `BRAVE_API_KEY`); other workers start at
+  Tavily. `"websearch": {"backend": "chatgpt|tavily|brave", "maxPerSession": 30}` in config.json picks one and caps
+  searches per session (default 30). Each search shows as `⌕ websearch "q" · tavily · 8 results`.
 
 **In the TUI.** Tool output is compact by default: while a command runs, its last 5 lines show live just above the status line; when it ends they go, and one line stays (`exit 0 · 698 ms · 23 lines · /o 4 shows them`) with the first 3 lines, or the last 10 if it failed. `o` (while it works) or `/o [step]` prints a whole output. `/out full` shows everything as it comes (as `--verbose` does), `/out quiet` only the exit line; `"output": "tail|full|quiet"` in config.json for good. Only the display changes: the model sees the same output either way. Tab completes commands, model names, `/fw` ports and `@paths`.
 `@src/x.py` in a message names that file precisely (it becomes `/work/src/x.py` plus a line confirming it exists; the

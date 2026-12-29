@@ -21,7 +21,9 @@ aits (CLI/TUI) --> aitsd (resident daemon, optional)
   ImageMagick (834 MB snapshot; restore ~150-250 ms per call). A fresh machine per call, except while something it
   started keeps running (a kept machine, below).
 - Network **closed**; the way out is the host's `fetch` (curl and wget wrap it), approved per site (once, for the
-  session, or permanently in config.json "allow"); pip installs go through the host too (`pipget`).
+  session, or permanently in config.json "allow"); pip installs go through the host too (`pipget`), and so does
+  `websearch` (a command, not a model tool: ChatGPT's hosted search for plan workers, else Tavily, then Brave;
+  results only, unapproved, capped per session; Anthropic's server-side search is a hook in core/websearch.js).
 - The sandbox absorbs model habits instead of the prompt forbidding them: `plt.show()` saves, pip works,
   `apt`/`apk`/`sudo` are stubs pointing Python packages at pip, `git commit` has an identity, a server started with
   `&` keeps running (and can be forwarded to the host's loopback with /fw).

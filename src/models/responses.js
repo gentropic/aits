@@ -188,3 +188,39 @@ export async function chatResponses({ model, messages, tools, signal, effort = n
     }
   }
 }
+
+/** A web search on the ChatGPT plan: one side request with the hosted web_search tool; the results are the cited pages
+ *  (url_citation annotations, the text line around each as its snippet), then any other sources the search used.
+ *  Returns [{title, url, snippet}]. Counts against the plan like any request. */
+export async function webSearchResponses({ query, n = 8, model, effort = null, signal, token = accessToken, post = transport.post, endpoint = ENDPOINT }) {
+  const body = { model, store: false, stream: true, tools: [{ type: "web_search" }], include: ["web_search_call.action.sources"],
+                 ...(effort ? { reasoning: { effort } } : {}),
+                 instructions: `Search the web for the query and reply with up to ${n} of the most relevant pages, one per line: the page's title, ` +
+                   "then one sentence on what it says about the query. Cite each page. No preamble.",
+                 input: [{ type: "message", role: "user", content: [{ type: "input_text", text: query }] }] };
+  const parse = sseParser(), events = [];
+  const res = await post(endpoint, { Authorization: `Bearer ${await token({})}` }, JSON.stringify(body), { signal, timeoutMs: 180_000, onData: (c) => events.push(...parse.push(c)) });
+  if (res.status !== 200) throw admissionError(res);
+  const r = collect(events);
+  if (r.error) throw r.error;
+  const terminal = events.findLast((e) => e.type === "response.completed" || e.type === "response.incomplete");
+  const items = terminal?.response?.output?.length ? terminal.response.output : events.filter((e) => e.type === "response.output_item.done").map((e) => e.item);
+  const out = [], seen = new Set();
+  const add = (url, title, snippet) => { if (!url || seen.has(url)) return; seen.add(url); out.push({ title: title || new URL(url).hostname, url, snippet: snippet || "" }); };
+  for (const it of items) {
+    if (it.type !== "message") continue;
+    for (const p of it.content || []) {
+      const text = p.text || "";
+      for (const a of p.annotations || []) {
+        const c = a.url_citation || a;
+        if ((a.type || "") !== "url_citation" || !c.url) continue;
+        const at = a.start_index ?? c.start_index ?? 0;
+        const from = text.lastIndexOf("\n", Math.max(0, at - 1)) + 1, to = text.indexOf("\n", at);
+        const line = text.slice(from, to < 0 ? undefined : to).replace(/\(\[[^\]]*\]\([^)]*\)\)|\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^\s*(\d+[.)]|[-*•])\s*/, "").trim();
+        add(c.url, c.title, line);
+      }
+    }
+  }
+  for (const it of items) if (it.type === "web_search_call") for (const s of it.action?.sources || []) add(s.url, s.title, "");
+  return out.slice(0, n);
+}

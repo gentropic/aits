@@ -9,6 +9,7 @@
 import { appendFileSync } from "node:fs";
 import { open as openSandbox } from "../sandbox/unkernel.js";
 import { resolveModel, withCtx, ctxWarnings } from "../models/table.js";
+import { search as webSearch, parseArgs as searchArgs, format as formatResults, HELP as SEARCH_HELP } from "./websearch.js";
 import { TOOLS, execTool } from "./tools.js";
 import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
 import { coachHint } from "./coach.js";
@@ -468,6 +469,21 @@ export class Session {
           if (r.refused.length) return fail(`not installed: ${r.refused.join(", ")} (refused, or nobody could approve it in this run)`, 3);
           return { exitCode: 0, ...(await out(call, r.wheels.join("\n") + (r.wheels.length ? "\n" : ""))) };
         } catch (e) { return fail(String(e.message || e).split("\n").slice(0, 6).join("\n")); }
+      },
+      // websearch [-n N] [--json] [--first] QUERY (core/websearch.js): results only, no approval (fetching a page still
+      // asks); a per-session cap; each search is an event the front ends show ("search")
+      websearch: async (call) => {
+        const a = searchArgs(call.args);
+        if (a.help) return { exitCode: call.args.length ? 2 : 0, ...(await out(call, SEARCH_HELP)) };
+        try {
+          const r = await webSearch(a.q, a.n, { worker: this.worker.name, unattended: !this.opts.interactive, count: this.state.searches || 0 });
+          this.state.searches = (this.state.searches || 0) + 1;
+          this.#emit({ type: "search", query: a.q, backend: r.backend, count: r.results.length, step: this.state.step });
+          if (!r.results.length) return { exitCode: 1, ...(await say(call, `websearch: no results (${r.backend})\n`)) };
+          if (a.first) return out(call, r.results[0].url + "\n");
+          if (a.json) return out(call, JSON.stringify(r.results) + "\n");
+          return out(call, formatResults(r.results));
+        } catch (e) { return { exitCode: 1, ...(await say(call, `websearch: ${e.message}\n`)) }; }
       },
       // MCP in code mode: list / help / call the host's MCP servers from the sandbox (src/core/mcp.js). Errors come back as
       // a message on stderr + exit 1 (never a thrown host error: unkernel would print its stack in the person's terminal).

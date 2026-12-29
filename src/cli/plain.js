@@ -166,6 +166,7 @@ function renderer(o) {
         break;
       }
       case "image": err(cyan(`  image: /work/${ev.path.replace(/^\/work\//, "")}`)); break;
+      case "search": err(cyan("  ⌕ websearch ") + `"${ev.query}"` + dim(` · ${ev.backend} · ${ev.count} result${ev.count === 1 ? "" : "s"}`)); break;
       case "coach": err(yellow(`☛ coach (${ev.reason}): ${ev.hint}`)); break;
       case "check": err(ev.ok ? green(`✓ check passed`) : red(`✗ check failed (exit ${ev.exit})`) + (ev.ok ? "" : "\n" + excerpt(ev.output, 6))); break;
       case "status": if (ev.note) err(yellow(`  ${ev.note}`)); else last = ev; break;

@@ -26,7 +26,8 @@ export const MODELS = {
   qwen4: { provider: "openrouter", model: "qwen/qwen4-35b-a3b", endpoint: () => OR, window: 262_144, soft: 100_000, price: { in: 0.024, out: 0.144 } },
 };
 
-const ENVS = { anthropic: "ANTHROPIC_API_KEY", openrouter: "OPENROUTER_API_KEY", local: "AITS_LOCAL_KEY", openai: "OPENAI_API_KEY" };
+const ENVS = { anthropic: "ANTHROPIC_API_KEY", openrouter: "OPENROUTER_API_KEY", local: "AITS_LOCAL_KEY", openai: "OPENAI_API_KEY",
+               tavily: "TAVILY_API_KEY", brave: "BRAVE_API_KEY" };   // the last two: websearch (core/websearch.js)
 export function keyFor(provider) {
   if (process.env[ENVS[provider]]) return process.env[ENVS[provider]];
   const f = join(process.env.AITS_CONFIG || join(homedir(), ".config", "aits"), "keys", `${provider}.key`);
