@@ -256,7 +256,7 @@ export class Session {
       return this.#finish(`stopped: reached ${this.opts.maxSteps} steps`, "max_steps");
     } catch (e) {
       this.#emit({ type: "error", message: String(e.message || e) });
-      return this.#finish(`error: ${e.message || e}`, "error");
+      return e.stop ? this.#finish(e.message, e.stop) : this.#finish(`error: ${e.message || e}`, "error");   // e.stop: a ChatGPT plan stop
     } finally { this.state.busy = false; }
   }
 

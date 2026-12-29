@@ -2,7 +2,8 @@
 // so `aits -p "task" > answer.txt` and `x=$(aits -p ...)` work. --json prints every event as JSONL on stdout.
 import { readFileSync, writeFileSync, mkdirSync, statSync, readdirSync, fstatSync } from "node:fs";
 import { basename, join, relative, dirname, resolve } from "node:path";
-import { MODELS, keyFor } from "../models/table.js";
+import { MODELS, defaultCoach, isPlanName } from "../models/table.js";
+import { USAGE_URL } from "../models/chatgpt-auth.js";
 
 const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"]);
 const MAX_INPUT = 64 << 20;   // /work lives in RAM; refuse to copy in more than this
@@ -81,9 +82,8 @@ export async function runPlain(o) {
   }
   task += inputNote(files);
 
-  // default coach: Haiku, for workers that aren't already Claude models
-  const claudeWorker = MODELS[o.model]?.provider === "anthropic";
-  const coach = o.coach === "none" ? null : o.coach ?? (!claudeWorker && keyFor("anthropic") ? "haiku" : null);
+  // default coach: Haiku, for workers that aren't already Claude or ChatGPT models
+  const coach = o.coach === "none" ? null : o.coach ?? defaultCoach(o.model);
   // a Runner that saves nothing: plain runs still get the paid cap (a capped run stops), the ledger, and FastFlowLM
   const [{ Runner }, { FlmManager }, { prepare }] = await Promise.all([import("../core/runner.js"), import("../core/flm.js"), import("../sandbox/unkernel.js")]);
   const say = o.quiet ? () => {} : (m) => err(dim(m));
@@ -135,7 +135,7 @@ function renderer(o) {
   const streamS = { step: null, buf: "", lines: 0 };   // live output of the step running now (step.output events)
   return (ev) => {
     switch (ev.type) {
-      case "ready": err(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s`)); break;
+      case "ready": err(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s${isPlanName(ev.model) || isPlanName(ev.coach) ? ` · using ChatGPT plan (manage usage: ${USAGE_URL})` : ""}`)); break;
       case "thinking": if (o.verbose) err(excerpt(ev.text, 12, "  ", "").split("\n").map(dim).join("\n")); break;
       case "text": err(ev.text.replace(/\s+$/, "")); break;
       case "step.start": {
@@ -197,8 +197,8 @@ usage: aits [options] ["task"]                       on a terminal: the interact
        echo "task" | aits -p                          (or the task itself comes from stdin)
 
   -m, --model NAME     worker model (default: $AITS_MODEL or lfm3). Known: ${Object.keys(MODELS).join(", ")},
-                       openrouter:<id>, openai:<url>#<id>
-  -c, --coach NAME     coach model, or "none" (default: haiku if an Anthropic key is set and the worker isn't Claude)
+                       openrouter:<id>, openai:<url>#<id>, chatgpt:<id> / gpt (your ChatGPT plan; aits login chatgpt)
+  -c, --coach NAME     coach model, or "none" (default: haiku if an Anthropic key is set and the worker isn't Claude or ChatGPT)
   -i, --in PATH        copy a file or directory into /work (repeatable; "." = the current directory's contents)
       --no-mount       TUI: a scratch /work instead of this folder (the default mounts it read-only, changes via /apply)
   -o, --out DIR        copy the files the agent created or changed into DIR afterwards
@@ -217,6 +217,10 @@ the daemon (aitsd; dust-sprites starts it at login, --bg starts it if needed):
       --warm MODE      keep a sandbox (and FastFlowLM) warm: always | plugged (default) | never
       --cap USD        daily cap on paid models (default 1; 0 = none); interactive sessions ask once when it's passed
   aits mcp             an MCP server on stdio, for Claude seats (tools: aits_run, aits_status, aits_sessions)
+
+ChatGPT plan (Sign in with ChatGPT; usage counts against your plan, not dollars; interactive TUI only by default):
+  aits login chatgpt   sign in in the browser, allow plan usage; lists your account's models (-m chatgpt:<id>, -m gpt)
+  aits logout chatgpt  revoke and clear the tokens (--forget: the app registration too)
 
 sessions (TUI only; saved under ~/.local/share/aits):
       --continue       resume the latest session started in this folder

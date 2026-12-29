@@ -5,7 +5,8 @@
 //   when it waits:   type the next message (empty line or Ctrl-D/Ctrl-C quits)
 import readline from "node:readline";
 import { Input } from "./input.js";
-import { MODELS, keyFor } from "../models/table.js";
+import { MODELS, defaultCoach, isPlanName } from "../models/table.js";
+import { USAGE_URL } from "../models/chatgpt-auth.js";
 import { decodePNG, fit, toKitty, toSixel, toHalfBlocks } from "./image.js";
 import { tilde, ago } from "./picker.js";
 import { folderFor } from "./connect.js";
@@ -150,16 +151,21 @@ export async function runTUI(o) {
   const term = await probeTerminal();
   const resumed = o.resume || null;   // a session meta from the picker, or null for a new session
   if (resumed && !o.modelGiven) o.model = resumed.model;
-  const coach = o.coach === "none" ? null : o.coach ?? (resumed ? resumed.coach : MODELS[o.model]?.provider !== "anthropic" && keyFor("anthropic") ? "haiku" : null);
+  const coach = o.coach === "none" ? null : o.coach ?? (resumed ? resumed.coach : defaultCoach(o.model));
 
   const st = { phase: "starting", step: 0, prompt: 0, soft: 0, window: 0, cost: 0, t0: Date.now(), spin: 0, lastSpill: null, interrupts: 0, model: o.model };
   let runner = null, info = null;
+  // a ChatGPT plan worker: "ChatGPT plan" where the dollars go (plus any paid coach), and once a notice with the link
+  const plan = () => isPlanName(st.model) || isPlanName(coach);
+  const costText = (usd) => plan() ? `ChatGPT plan${usd > 0 ? ` +$${usd.toFixed(4)}` : ""}` : `$${usd.toFixed(4)}`;
+  let planNoted = false;
+  const notePlan = () => { if (plan() && !planNoted) { planNoted = true; screen.print(dim(`Using ChatGPT plan · Manage usage: ${USAGE_URL}`)); } };
   const statusLine = () => {
     const sp = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[st.spin % 10];
     const ctx = st.soft ? `ctx ${(st.prompt / 1000).toFixed(1)}K/${Math.round(st.soft / 1000)}K` : "";
     const busy = st.phase !== "idle";
     const left = `${busy ? cyan(sp) : dim("·")} ${st.model}${coach ? dim(` +${coach}`) : ""}  ${dim(st.phase)}`;
-    const mid = dim(`  step ${st.step}  ${ctx}  $${st.cost.toFixed(4)}  ${Math.round((Date.now() - st.t0) / 1000)}s`);
+    const mid = dim(`  step ${st.step}  ${ctx}  ${costText(st.cost)}  ${Math.round((Date.now() - st.t0) / 1000)}s`);
     const keys = busy ? dim("   esc stop · c coach · o output") : "";
     return left + mid + keys;
   };
@@ -174,7 +180,7 @@ export async function runTUI(o) {
   };
   const onEvent = (ev) => {
     switch (ev.type) {
-      case "ready": st.model = ev.model; screen.print(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s · images: ${term.images}`)); break;
+      case "ready": st.model = ev.model; screen.print(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s · images: ${term.images}`)); notePlan(); break;
       case "thinking": screen.print(block(wrap(ev.text, proseW() - 2), o.verbose ? 40 : 6, "  ", dim)); break;
       case "text": screen.print(md(wrap(ev.text.replace(/\s+$/, "")))); break;
       case "step.start": {
@@ -215,7 +221,7 @@ export async function runTUI(o) {
       case "coach": screen.print(wrap(yellow(`☛ coach (${ev.reason}): `) + ev.hint, proseW() + 10)); break;
       case "check": screen.print(ev.ok ? green("✓ check passed") : red(`✗ check failed (exit ${ev.exit})\n`) + (ev.ok ? "" : block(ev.output, 6, "  │ "))); break;
       case "status":
-        if (ev.note) screen.print(yellow(`  ${ev.note}`));
+        if (ev.note) { screen.print(yellow(`  ${ev.note}`)); if (ev.model) { st.model = ev.model; notePlan(); } }
         else { st.prompt = ev.prompt || st.prompt; st.soft = ev.soft; st.window = ev.window; st.cost = ev.cost; }
         break;
       case "pending": screen.print(dim(`  in the sandbox, not on disk: ${ev.summary} · /diff to see · /apply to write`)); break;
@@ -224,9 +230,9 @@ export async function runTUI(o) {
       case "interrupted": screen.print(yellow("  stopped")); break;
       case "error": screen.print(red(`error: ${ev.message}`)); break;
       case "done": {
-        const tag = { done: green("done"), text: green("answered"), check_failed: red("check still failing"), max_steps: yellow("out of steps"), error: red("error"), cap: yellow("paused at the daily cap") }[ev.reason] || ev.reason;
+        const tag = { done: green("done"), text: green("answered"), check_failed: red("check still failing"), max_steps: yellow("out of steps"), error: red("error"), cap: yellow("paused at the daily cap"), plan: yellow("stopped (ChatGPT plan)") }[ev.reason] || ev.reason;
         if (ev.reason === "done" && ev.summary) screen.print(md(wrap(ev.summary)));
-        screen.print(dim("— ") + tag + dim(` · ${ev.steps} steps · ${(ev.elapsedMs / 1000).toFixed(1)} s · $${ev.cost.toFixed(4)}`));
+        screen.print(dim("— ") + tag + dim(` · ${ev.steps} steps · ${(ev.elapsedMs / 1000).toFixed(1)} s · ${costText(ev.cost)}`));
         break;
       }
     }
@@ -331,7 +337,7 @@ export async function runTUI(o) {
     }
     if (/^\/\S*$/.test(text)) return [...COMMANDS, ...custom.map((c) => `/${c.name}`)].filter((c) => c.startsWith(text) && !c.includes(" ")).concat(text.startsWith("/diff") ? ["/diff all"] : []);
     let m = text.match(/^\/model\s+(\S*)$/i);
-    if (m) return Object.keys(MODELS).map((n) => text.slice(0, text.length - m[1].length) + n);
+    if (m) return [...Object.keys(MODELS), "gpt"].map((n) => text.slice(0, text.length - m[1].length) + n);
     m = text.match(/^\/(fw|forward)\s+(?:(off)\s+)?(\S*)$/i);
     if (m) return [...fw.ports.map(String), ...(m[2] ? [] : ["off"])].map((x) => text.slice(0, text.length - m[3].length) + x);
     return [];
@@ -493,7 +499,7 @@ export async function runTUI(o) {
     if (/^\/undo$/i.test(msg)) { prefill = await undo(); msg = null; continue; }
     if (/^\/model\b/i.test(msg)) {
       const name = msg.split(/\s+/)[1];
-      if (!name) screen.print(dim(`  worker: ${st.model}${coach ? ` · coach ${coach}` : ""}  ·  /model <name> to switch: ${Object.keys(MODELS).join(", ")}, openrouter:<id>`));
+      if (!name) screen.print(dim(`  worker: ${st.model}${coach ? ` · coach ${coach}` : ""}  ·  /model <name> to switch: ${Object.keys(MODELS).join(", ")}, gpt, chatgpt:<id>, openrouter:<id>`));
       else { try { st.model = await runner.setModel(name); } catch (e) { screen.print(red(`  ${e.message}`)); } }   // the session announces it
       msg = null; continue;
     }

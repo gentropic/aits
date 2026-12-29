@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { resolve } from "node:path";
 import { ensureDaemon } from "./client.js";
 import { SessionStore } from "../core/store.js";
-import { keyFor, MODELS } from "../models/table.js";
+import { MODELS, defaultCoach } from "../models/table.js";
 
 const TOOLS = [
   { name: "aits_run",
@@ -14,7 +14,7 @@ const TOOLS = [
     inputSchema: { type: "object", required: ["task"], properties: {
       task: { type: "string", description: "What to do, self-contained (the sandbox model sees nothing else)." },
       folder: { type: "string", description: "Absolute path of a folder to work on (read-only underneath). Omit for a scratch /work." },
-      model: { type: "string", description: `Worker model: ${Object.keys(MODELS).join(", ")}, openrouter:<id>. Default lfm3.` },
+      model: { type: "string", description: `Worker model: ${Object.keys(MODELS).join(", ")}, openrouter:<id>. Default lfm3. (ChatGPT plan models are refused here unless the person opted in.)` },
       coach: { type: "string", description: "Coach model, or \"none\". Default haiku (if a key is set) for non-Claude workers." },
       check: { type: "string", description: "A shell command run in /work when the model says it's done; it isn't done until this exits 0." },
       max_steps: { type: "number", description: "Stop after this many tool steps (default 40)." },
@@ -55,7 +55,7 @@ async function callTool(name, a) {
     if (name !== "aits_run") throw new Error(`no tool ${name}`);
     if (!a.task) throw new Error("task is required");
     const model = a.model || process.env.AITS_MODEL || "lfm3";
-    const coach = a.coach === "none" ? null : a.coach || (MODELS[model]?.provider !== "anthropic" && keyFor("anthropic") ? "haiku" : null);
+    const coach = a.coach === "none" ? null : a.coach || defaultCoach(model);
     const folder = a.folder ? resolve(a.folder) : null;
     const info = await conn.request("bg", { task: a.task, notify: false, params: { model, coach, check: a.check, folder, anchor: folder || process.cwd(),
                                                                                     maxSteps: a.max_steps || 40, files: {} } });

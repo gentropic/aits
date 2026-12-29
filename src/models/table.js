@@ -2,11 +2,16 @@
 // (window = hard limit; soft = where cost or speed turns bad, which masking tries to stay under; maxTokens = the reply cap:
 // lfm3 can ramble thousands of tokens of planning as plain text, ~5 min at 32 tok/s on the NPU, so it gets 2048).
 // Keys: env var, else ~/.config/aits/keys/<provider>.key. Any other model: "openrouter:<id>" or "openai:<url>#<id>".
+// A ChatGPT plan (Sign in with ChatGPT, `aits login chatgpt`): "chatgpt:<id>" for a model the account lists, "gpt" for
+// the first one it lists (the list is saved at sign-in; no model id is assumed here). Plan usage isn't dollars: price 0,
+// so the ledger and the daily cap leave it alone; what it uses counts against the ChatGPT plan's own limits.
 import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { chatOpenAI } from "./openai.js";
 import { chatAnthropic } from "./anthropic.js";
+import { chatResponses } from "./responses.js";
+import { cachedModels, signedIn } from "./chatgpt-auth.js";
 
 const OR = "https://openrouter.ai/api/v1/chat/completions";
 export const MODELS = {
@@ -27,12 +32,31 @@ export function keyFor(provider) {
   return existsSync(f) ? readFileSync(f, "utf8").trim() : null;
 }
 
+export const isPlanName = (name) => name === "gpt" || /^chatgpt:/.test(name || "");
+export const providerOf = (name) => MODELS[name]?.provider || (isPlanName(name) ? "chatgpt" : String(name || "").split(":")[0]);
+/** The default coach: Haiku (if there's a key) for workers that aren't strong models already (Claude, ChatGPT). */
+export const defaultCoach = (model) => !["anthropic", "chatgpt"].includes(providerOf(model)) && keyFor("anthropic") ? "haiku" : null;
+
+function chatgptSpec(name) {
+  const list = cachedModels();
+  const slug = name === "gpt" ? list[0]?.slug : name.slice(8);
+  if (!slug) throw new Error(name === "gpt" ? "gpt is the first model your ChatGPT account lists, and no list is saved yet: run `aits login chatgpt` (or use -m chatgpt:<id>)"
+                                            : "chatgpt:<id> wants a model id (aits login chatgpt lists them)");
+  const window = list.find((m) => m.slug === slug)?.context_window || 200_000;   // the list may not say; 200K is a guess
+  return { provider: "chatgpt", model: slug, window, soft: Math.min(100_000, Math.floor(window / 2)), price: { in: 0, out: 0 }, plan: true };
+}
+
 /** Resolve a model name to { name, spec, chat(messages, tools, {signal, maxTokens}) }. */
 export function resolveModel(name) {
   let spec = MODELS[name];
+  if (!spec && isPlanName(name)) spec = chatgptSpec(name);
   if (!spec && name.startsWith("openrouter:")) spec = { provider: "openrouter", model: name.slice(11), endpoint: () => OR, window: 128_000, soft: 64_000 };
   if (!spec && name.startsWith("openai:")) { const [url, id] = name.slice(7).split("#"); spec = { provider: "openai", model: id, endpoint: () => url, window: 128_000, soft: 64_000 }; }
-  if (!spec) throw new Error(`unknown model "${name}" (known: ${Object.keys(MODELS).join(", ")}, or openrouter:<id>, openai:<url>#<id>)`);
+  if (!spec) throw new Error(`unknown model "${name}" (known: ${Object.keys(MODELS).join(", ")}, gpt, or chatgpt:<id>, openrouter:<id>, openai:<url>#<id>)`);
+  if (spec.provider === "chatgpt") {   // max_tokens can't be sent on this route; the token comes from the sign-in, per call
+    if (!signedIn()) throw new Error("not signed in to ChatGPT (or plan usage wasn't allowed): run `aits login chatgpt`");
+    return { name, spec, chat: (messages, tools, o = {}) => chatResponses({ model: spec.model, messages, tools, signal: o.signal, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) }) };
+  }
   const key = keyFor(spec.provider);
   if (spec.provider !== "local" && !key) throw new Error(`no API key for ${spec.provider}: set ${ENVS[spec.provider]} or write ~/.config/aits/keys/${spec.provider}.key`);
   const chat = spec.provider === "anthropic"
