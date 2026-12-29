@@ -5,10 +5,17 @@ who can watch, interrupt and undo. Local-first (a small model on the laptop's NP
 
 An *ait* is a small island in a river: cut off, with the flow going around it. That's the sandbox.
 
-Status (2026-12-19): **the core, the plain CLI (`aits -p`), the TUI, saved sessions, undo, your real folder
+Status (2026-12-29): a personal tool, built on and for one Windows laptop, shared as it is. **The core, the plain CLI (`aits -p`), the TUI, saved sessions, undo, your real folder
 (read-only + diff approval), the daemon (`aitsd`), MCP (both ways), pip, servers that keep running (and /forward),
 skills, slash commands and plugins work**, with a test suite (`npm test`). The system prompt is one line long: the
 sandbox does the rest ([docs/prompt-study](docs/prompt-study/round3/README.md)). See [DESIGN.md](DESIGN.md).
+
+**Needs:** Node 22 or newer. The sandbox ([unkernel](https://github.com/pithings/unkernel), Linux in WebAssembly)
+runs anywhere Node does; the CLI, TUI and `aits -p` are developed on Windows and should mostly work elsewhere, but only
+Windows is tested. The daemon listens on a named pipe on Windows and a Unix socket elsewhere; its toasts are
+Windows-only. A model: an Anthropic or
+OpenRouter key, or a local OpenAI-compatible server; `lfm3`, the default, is [FastFlowLM](https://github.com/FastFlowLM/FastFlowLM)
+on an AMD Ryzen AI NPU. Images in the TUI need a terminal with kitty graphics or Sixel (Windows Terminal 1.22+).
 
 ```sh
 npm link                                             # once: puts `aits` on PATH
@@ -92,8 +99,8 @@ can be filtered in code. Tools that declare themselves read-only (or are listed 
 away; any other call asks you (y / n / a = always this tool, this session / p = permanently). Plain runs need `--yes`; background and MCP-started runs
 refuse. Servers start on first use and stop with the session.
 
-**The daemon (`aitsd`).** dust-sprites (the tray agent) starts it at login and restarts it if it stops; `aits --bg`
-starts it if needed. It keeps a sandbox warm, starts FastFlowLM when a local model is wanted (and keeps it warm), runs
+**The daemon (`aitsd`).** `aits --bg` starts it if needed. (Here, dust-sprites, a personal tray agent, starts it at
+login, restarts it and shows the toasts; without it the daemon works the same, just with no toasts.) It keeps a sandbox warm, starts FastFlowLM when a local model is wanted (and keeps it warm), runs
 sessions that don't need a terminal, and keeps the ledger. Without it everything still runs in-process.
 
 ```sh
@@ -110,7 +117,7 @@ counted. Settings: `~/.config/aits/config.json`; ledger: `~/.local/share/aits/sp
 **MCP.** `aits mcp` is an MCP server on stdio with `aits_run`, `aits_status` and `aits_sessions`, so a Claude seat can
 hand a contained task to the sandbox (default lfm3 coached by Haiku). Results come back with the session id and, for a
 folder, the diff; applying is never done over MCP: `aits --resume <id>`, then `/apply`. Register it with
-`claude mcp add --scope user aits -- node C:/Users/endar/Documents/GitHub/aits/bin/aits.js mcp`.
+`claude mcp add --scope user aits -- node <path-to-aits>/bin/aits.js mcp`.
 
 The library underneath:
 
@@ -132,3 +139,5 @@ unit ones, `AITS_TEST_OFFLINE=1` skips PyPI). Smoke test with real models: `node
 Lineage: grew out of the "unharness" experiments (unkernel as an agent sandbox, rounds 1-8: code mode vs classic
 tools, memory, compaction, small models, coaching). Those live in a separate lab repo; the findings that shaped the
 design are summarised in DESIGN.md.
+
+MIT licence ([LICENSE](LICENSE)).

@@ -41,9 +41,9 @@ Codex is Apache-2.0, but the licence covers the client code, not the service. Wh
 - **Not found anywhere:** "personal use only", "no resale" or "no multi-user" rules for this path. (Business terms do
   forbid sharing credentials, which this design never does.)
 
-Open point: aits's repo is private. The docs say "open-source *and* locally hosted", and aits runs only on Arthur's
-machine, so it reads as covered, but no page says so in as many words. If that matters, making aits public would
-settle it.
+aits is open source (MIT, public since 2026-12-29) and runs on the user's own machine, so it is in scope on both
+counts. Shared servers or unattended jobs (cron on a home server) are a different case: keep plan usage to aits
+running where its user is, unless OpenAI says otherwise.
 
 Contrast, for the record: Anthropic allows the Claude subscription only in its own apps, which is why aits pays for
 Haiku with an API key.
