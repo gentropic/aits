@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // aits: agent in the shell. On a terminal: the TUI. With -p, or when piped: plain (progress on stderr, answer on stdout).
-// `aits mcp`: the MCP server. --bg: a background run in aitsd. --status / --warm / --cap: the daemon and its settings.
+// `aits mcp`: the MCP server. `aits login chatgpt`: Sign in with ChatGPT (plan usage). --bg: a background run in aitsd. --status / --warm / --cap: the daemon and its settings.
 // Only what runs the sandbox in this process needs JSPI (and the relaunch for it); a thin client of aitsd doesn't.
 import { parseArgs } from "node:util";
 import { ensureJSPI } from "../src/jspi.js";
@@ -12,6 +12,12 @@ if (process.argv[2] === "mcp" && process.argv.length === 3) {
 } else if (process.argv[2] === "plugin") {   // aits plugin add | list | remove | enable | disable | approve-mcp | revoke-mcp
   const { pluginCli } = await import("../src/cli/plugin.js");
   process.exitCode = await pluginCli(process.argv.slice(3));
+} else if (process.argv[2] === "login" || process.argv[2] === "logout") {   // aits login chatgpt | aits logout chatgpt [--forget]
+  const [verb, which, ...rest] = process.argv.slice(2);
+  if (which !== "chatgpt" || rest.some((a) => a !== "--forget") || (verb === "login" && rest.length)) { console.error(`usage: aits login chatgpt | aits logout chatgpt [--forget]`); process.exit(2); }
+  const auth = await import("../src/models/chatgpt-auth.js");
+  try { process.exit(verb === "login" ? await auth.login() : await auth.logout({ forget: rest.includes("--forget") })); }
+  catch (e) { console.error(`aits: ${e.message}`); process.exit(1); }
 } else await cli();
 
 async function cli() {
