@@ -232,6 +232,7 @@ export class Session {
           const name = tc.function.name;
           if (name === "done") {
             const fin = await this.#done(tc, args);
+            if (fin === "reply") return this.#idle();
             if (fin) return fin;
             continue;
           }
@@ -293,6 +294,14 @@ export class Session {
   async #done(tc, args) {
     const summary = String(args.summary ?? "");
     const reply = (text, exit) => tc ? this.#toolResult(tc, { text, exit }) : this.transcript.push({ role: "user", content: `[aits] ${text}` });
+    // `done` with no tool step in this turn, in a session with a person: that's a reply (GPT answers chat this way), so
+    // it reads like one: the text, then the prompt, as a plain-text reply would (no "done · 0 steps"). A --check run
+    // still runs its check; headless runs still finish with it.
+    if (!this.opts.check && this.opts.interactive && tc && this.turn && this.state.step === this.turn.first) {
+      reply("ok", 0);
+      if (summary.trim()) this.#emit({ type: "text", text: summary });
+      return "reply";
+    }
     if (!this.opts.check) { reply("ok", 0); return this.#finish(summary, "done"); }
     const r = await this.box.run(this.opts.check, "sh", { timeoutS: this.opts.checkTimeoutS || 300, cwd: "/work" });   // always from /work
     const ok = r.exitCode === 0;
