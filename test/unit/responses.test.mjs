@@ -65,6 +65,7 @@ test("the request: public endpoint, bearer token, store:false, stream:true, noth
   assert.equal(headers.Authorization, "Bearer tok-1");
   assert.equal(body.store, false); assert.equal(body.stream, true);
   assert.equal(body.model, "gpt-x"); assert.equal(body.instructions, "You are aits.");
+  assert.deepEqual(body.include, ["reasoning.encrypted_content"]);   // store:false: reasoning comes back only if asked for
   for (const k of ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt",
                    "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id"])
     assert.ok(!(k in body), `${k} must not be sent`);
@@ -171,6 +172,13 @@ test("an unsupported reasoning field is dropped once; other unsupported fields s
   const g = fake([{ status: 400, body: { error: { code: "subscription_sharing_unsupported_capability", param: "model" } } }]);
   await assert.rejects(chatResponses({ model: "m", messages: MSGS, tools: [], token: tokens().token, post: g.post, sleep }), (e) => e.stop === "plan" && /\(model\)/.test(e.message));
   assert.equal(g.calls.length, 1);
+});
+
+test("an unsupported include is dropped once", async () => {
+  const f = fake([{ status: 400, body: { error: { code: "subscription_sharing_unsupported_capability", param: "include" } } },
+                  { events: [completed([{ type: "message", content: [{ type: "output_text", text: "ok" }] }])] }]);
+  assert.equal((await chatResponses({ model: "m", messages: MSGS, tools: [], token: tokens().token, post: f.post, sleep })).msg.content, "ok");
+  assert.ok(f.calls[0].body.include && !f.calls[1].body.include);
 });
 
 test("a stream that ends without response.completed is retried; incomplete at the length limit reads as length", async () => {

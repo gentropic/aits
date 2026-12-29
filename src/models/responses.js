@@ -154,7 +154,9 @@ export async function chatResponses({ model, messages, tools, signal, timeoutMs 
   const nap = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const { instructions, input } = toInput(messages);
   const body = { model, ...(instructions ? { instructions } : {}), input, ...(tools?.length ? { tools: toTools(tools) } : {}),
-                 reasoning: { summary: "auto" }, store: false, stream: true };
+                 reasoning: { summary: "auto" }, include: ["reasoning.encrypted_content"], store: false, stream: true };
+  // include: with store:false the server keeps nothing, so reasoning comes back only if asked for (encrypted), and only
+  // then can it go back next call (_rs). Without it a reasoning model starts its thinking over at every tool call.
   let reauthed = false, force = false;
   for (let attempt = 0; ; attempt++) {
     const t = performance.now();
@@ -172,6 +174,7 @@ export async function chatResponses({ model, messages, tools, signal, timeoutMs 
       if (e.reauth && !reauthed) { reauthed = force = true; continue; }   // one forced token refresh, then a second try
       // a request field this route turned down: drop it if it's one of ours that can go (reasoning summaries), once
       if (e.code === "subscription_sharing_unsupported_capability" && /^reasoning/.test(e.param || "") && body.reasoning) { delete body.reasoning; continue; }
+      if (e.code === "subscription_sharing_unsupported_capability" && /^include/.test(e.param || "") && body.include) { delete body.include; continue; }
       if (e.stop) throw e;
       const retry = e.retry || e.name === "TimeoutError" || e.code === "ECONNRESET";
       if (!retry || attempt >= 3) throw e.retry && RETRY_CODES.has(e.code) ? new PlanError(e.message) : e;
