@@ -13,6 +13,7 @@ const { prepare } = await import("../../src/sandbox/unkernel.js");
 const { Runner } = await import("../../src/core/runner.js");
 const W = await import("../../src/core/websearch.js");
 const { configDir, writeConfig } = await import("../../src/core/ledger.js");
+const { Session } = await import("../../src/core/session.js");
 
 const T = { timeout: SANDBOX_TIMEOUT };
 let server, r, events = [];
@@ -28,7 +29,8 @@ before(async () => {
   W.http.tavilyUrl = `http://127.0.0.1:${server.address().port}/search`;
   mkdirSync(join(configDir(), "keys"), { recursive: true });
   writeFileSync(join(configDir(), "keys", "tavily.key"), "tvly-fake");
-  // interactive: false = nobody to approve anything: websearch must still work
+  // interactive: false = nobody to approve anything: searches work because they're allowed for good here
+  writeConfig({ allow: { websearch: ["*"] } });
   r = await Runner.create({ model: "lfm3", coach: null, ephemeral: true, bare: true, interactive: false, anchor: mkdtempSync(join(tmpdir(), "aits-ws-")) }, { on: (ev) => events.push(ev) });
 }, { timeout: 600_000 });
 after(async () => { await r?.close(); server?.close(); });
@@ -56,4 +58,32 @@ test("bare: help; no limit however many searches", T, async () => {
   let x = await sh("websearch");
   assert.match(x.full, /usage: websearch/);
   for (let i = 0; i < 3; i++) { x = await sh("websearch one more"); assert.equal(x.exitCode, 0, x.full); }
+});
+
+test("unattended and not allowed for good: refused, with how to allow it; nothing sent", T, async () => {
+  writeConfig({ allow: {} });
+  const s = await Session.create({ model: "lfm3", approve: "refuse", files: {} });
+  try {
+    const x = await s.box.run("websearch secret plans", "sh");
+    assert.equal(x.exitCode, 1); assert.match(x.full, /needs the person's approval.*"allow": \{"websearch": \["\*"\]\}/s);
+  } finally { await s.close(); writeConfig({ allow: { websearch: ["*"] } }); }
+});
+
+test("interactive: the box names the query and the backend; y = this one; a = the session, and a resume keeps it", T, async () => {
+  writeConfig({ allow: {} });
+  const s = await Session.create({ model: "lfm3", interactive: true, files: {} });
+  const asks = [];
+  s.on((e) => { if (e.type === "approval.request") { asks.push(e); s.approve(e.id, asks.length === 1 ? true : "always"); } });
+  try {
+    await s.box.run("websearch first query", "sh");
+    assert.equal(asks[0].describe, 'websearch "first query" (via tavily)'); assert.equal(asks[0].always, true);
+    await s.box.run("websearch second", "sh");   // y was for one search: asked again, answered "always"
+    await s.box.run("websearch third", "sh");    // the session's "a": no box
+    assert.equal(asks.length, 2);
+    const cp = s.checkpoint();
+    const t = await Session.create({ model: "lfm3", interactive: true, files: {}, restore: cp });
+    let asked = 0; t.on((e) => { if (e.type === "approval.request") { asked++; t.approve(e.id, false); } });
+    try { const x = await t.box.run("websearch after resume", "sh"); assert.equal(x.exitCode, 0); assert.equal(asked, 0); }
+    finally { await t.close(); }
+  } finally { await s.close(); writeConfig({ allow: { websearch: ["*"] } }); }
 });

@@ -10,7 +10,7 @@ import { appendFileSync } from "node:fs";
 import { open as openSandbox } from "../sandbox/unkernel.js";
 import { resolveModel, withCtx, ctxWarnings, imageLimit } from "../models/table.js";
 import { readConfig } from "./ledger.js";
-import { search as webSearch, parseArgs as searchArgs, format as formatResults, HELP as SEARCH_HELP } from "./websearch.js";
+import { search as webSearch, planned as searchBackend, parseArgs as searchArgs, format as formatResults, HELP as SEARCH_HELP } from "./websearch.js";
 import { TOOLS, execTool } from "./tools.js";
 import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
 import { coachHint } from "./coach.js";
@@ -151,7 +151,8 @@ export class Session {
     const st = this.state;
     return { transcript: structuredClone(this.transcript),
              state: { task: st.task, step: st.step, turns: st.turns, files: [...st.files], checks: st.checks, cost: st.cost, coachCost: st.coachCost,
-                      lastPrompt: st.lastPrompt, maskBefore: st.maskBefore, ledger: st.ledger, ledgerStep: st.ledgerStep },
+                      lastPrompt: st.lastPrompt, maskBefore: st.maskBefore, ledger: st.ledger, ledgerStep: st.ledgerStep,
+                      allowed: [...this.allowed] },   // "a" answers (a site, websearch) last as long as the session, resumes too
              work: this.box.workState() };
   }
 
@@ -164,7 +165,9 @@ export class Session {
   async #restore(cp) {
     this.transcript = structuredClone(cp.transcript);
     const st = cp.state;
-    Object.assign(this.state, { ...st, files: new Set(st.files), runs: new Map(), same: new Map(), coached: new Set(), result: null });
+    const { allowed = [], ...rest } = st;
+    Object.assign(this.state, { ...rest, files: new Set(st.files), runs: new Map(), same: new Map(), coached: new Set(), result: null });
+    this.allowed = new Set(allowed);
     await this.box.replaceWork(cp.work || { kind: "memory", manifest: cp.manifest });   // cp.manifest: sessions saved before overlays
   }
 
@@ -513,6 +516,12 @@ export class Session {
       websearch: async (call) => {
         const a = searchArgs(call.args);
         if (a.help) return { exitCode: call.args.length ? 2 : 0, ...(await out(call, SEARCH_HELP)) };
+        // a query leaves the machine: the person says so first (y: this one, a: the rest of this session, p: always,
+        // config.json allow "websearch"); unattended runs only if allowed for good (or --yes)
+        const via = searchBackend(this.worker.name) || "no backend set up";
+        const ok = await this.#approval("websearch", "*", `websearch "${a.q}" (via ${via})`, true);
+        if (ok === "nobody") return { exitCode: 1, ...(await say(call, `websearch: needs the person's approval, and nobody can answer in this run (they can allow it for good: "allow": {"websearch": ["*"]} in config.json, or run with --yes)\n`)) };
+        if (!ok) return { exitCode: 1, ...(await say(call, "websearch: the person said no to this search\n")) };
         try {
           const r = await webSearch(a.q, a.n, { worker: this.worker.name, unattended: !this.opts.interactive });
           this.#emit({ type: "search", query: a.q, backend: r.backend, count: r.results.length, step: this.state.step });

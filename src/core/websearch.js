@@ -78,6 +78,12 @@ export const BACKENDS = {
 };
 
 /** The backends to try, in order: config's "backend" alone, else by the worker (see the top of the file). */
+/** The backend a search would go to now (for the approval box), or null if none is set up. */
+export function planned(worker, cfg = settings()) {
+  const names = order(worker, cfg);
+  return cfg.backend ? names[0] : names.find((n) => BACKENDS[n]?.available()) || null;
+}
+
 export function order(worker, cfg = settings()) {
   if (cfg.backend) return [cfg.backend];
   return isPlanName(worker) ? ["chatgpt", "tavily", "brave"] : ["tavily", "brave"];
