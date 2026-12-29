@@ -1,13 +1,17 @@
 // ChatGPT plan models in the table: gpt / chatgpt:<id> resolve only when signed in, gpt is the first model the account
-// listed at sign-in, plan usage is never "paid" (no ledger, no cap), and no Haiku coach by default.
+// listed at sign-in, plan usage is never "paid" (no ledger, no cap), and no Haiku coach by default. Unattended runs
+// (--bg, -p, MCP) refuse plan models unless config.json opts in (the Runner's gate itself: test/sandbox/plan.test.mjs).
 import "../helpers.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync, rmSync, mkdirSync } from "node:fs";
-import { resolveModel, defaultCoach, providerOf, isPlanName } from "../../src/models/table.js";
-import { isPaid } from "../../src/core/ledger.js";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { resolveModel, defaultCoach, providerOf, isPlanName, planRefusal } from "../../src/models/table.js";
+import { isPaid, configDir, writeConfig } from "../../src/core/ledger.js";
 import { credPath, modelsPath, writeCreds } from "../../src/models/chatgpt-auth.js";
-import { configDir } from "../../src/core/ledger.js";
+import { callTool } from "../../src/daemon/mcp.js";
+const AITS = fileURLToPath(new URL("../../bin/aits.js", import.meta.url));
 
 const signIn = () => writeCreds({ client_id: "oaiapp_t", ext_agent_host_id: "urn:uuid:h", refresh_token: "RT", access_token: "AT", expires_at: Date.now() + 3600_000, plan_enabled: true });
 const list = (models) => { mkdirSync(configDir(), { recursive: true }); writeFileSync(modelsPath(), JSON.stringify({ models })); };
@@ -45,4 +49,28 @@ test("plan usage not granted at sign-in: refused like signed out", () => {
 test("no Haiku coach for a ChatGPT worker", () => {
   assert.equal(defaultCoach("gpt"), null);
   assert.equal(defaultCoach("chatgpt:gpt-x"), null);
+});
+
+// ---------------------------------------------------------------- unattended runs stay off the plan by default
+
+test("planRefusal: plan models refused unless config opts in; others never", () => {
+  writeConfig({ chatgptBackground: false });
+  assert.match(planRefusal("gpt"), /interactive sessions.*"chatgptBackground": true/s);
+  assert.match(planRefusal("lfm3", "chatgpt:gpt-x"), /^chatgpt:gpt-x:/, "a plan coach counts too");
+  assert.equal(planRefusal("haiku", "lfm3"), null);
+  writeConfig({ chatgptBackground: true });
+  assert.equal(planRefusal("gpt"), null);
+  writeConfig({ chatgptBackground: false });
+});
+
+test("MCP aits_run with a plan model is refused before the daemon starts", async () => {
+  await assert.rejects(callTool("aits_run", { task: "x", model: "chatgpt:gpt-x" }), /chatgptBackground/);
+});
+
+test("the CLI: --bg and -p refuse a plan model with a clear message", () => {
+  for (const args of [["--bg", "-m", "chatgpt:gpt-x", "a task"], ["-p", "-m", "gpt", "a task"]]) {
+    const r = spawnSync(process.execPath, [AITS, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: process.env, timeout: 60_000 });
+    assert.equal(r.status, 2, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, /ChatGPT plan usage is for interactive sessions/);
+  }
 });

@@ -12,6 +12,7 @@ import { chatOpenAI } from "./openai.js";
 import { chatAnthropic } from "./anthropic.js";
 import { chatResponses } from "./responses.js";
 import { cachedModels, signedIn } from "./chatgpt-auth.js";
+import { readConfig } from "../core/ledger.js";
 
 const OR = "https://openrouter.ai/api/v1/chat/completions";
 export const MODELS = {
@@ -36,6 +37,16 @@ export const isPlanName = (name) => name === "gpt" || /^chatgpt:/.test(name || "
 export const providerOf = (name) => MODELS[name]?.provider || (isPlanName(name) ? "chatgpt" : String(name || "").split(":")[0]);
 /** The default coach: Haiku (if there's a key) for workers that aren't strong models already (Claude, ChatGPT). */
 export const defaultCoach = (model) => !["anthropic", "chatgpt"].includes(providerOf(model)) && keyFor("anthropic") ? "haiku" : null;
+
+// Plan usage is for a person at the TUI. Runs nobody watches (--bg, MCP, -p, the ladder) don't spend it unless
+// config.json says "chatgptBackground": true.
+export const PLAN_UNATTENDED = "ChatGPT plan usage is for interactive sessions (the TUI); background, MCP and plain (-p) runs don't spend it. " +
+  "To allow them, set \"chatgptBackground\": true in ~/.config/aits/config.json";
+/** Why an unattended run may not use these models (null: it may). */
+export function planRefusal(...names) {
+  const n = names.find(isPlanName);
+  return n && !readConfig().chatgptBackground ? `${n}: ${PLAN_UNATTENDED}` : null;
+}
 
 function chatgptSpec(name) {
   const list = cachedModels();

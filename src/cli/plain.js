@@ -2,7 +2,7 @@
 // so `aits -p "task" > answer.txt` and `x=$(aits -p ...)` work. --json prints every event as JSONL on stdout.
 import { readFileSync, writeFileSync, mkdirSync, statSync, readdirSync, fstatSync } from "node:fs";
 import { basename, join, relative, dirname, resolve } from "node:path";
-import { MODELS, defaultCoach, isPlanName } from "../models/table.js";
+import { MODELS, defaultCoach, isPlanName, planRefusal } from "../models/table.js";
 import { USAGE_URL } from "../models/chatgpt-auth.js";
 
 const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"]);
@@ -84,6 +84,8 @@ export async function runPlain(o) {
 
   // default coach: Haiku, for workers that aren't already Claude or ChatGPT models
   const coach = o.coach === "none" ? null : o.coach ?? defaultCoach(o.model);
+  const refused = planRefusal(o.model, coach);
+  if (refused) throw new Error(refused);
   // a Runner that saves nothing: plain runs still get the paid cap (a capped run stops), the ledger, and FastFlowLM
   const [{ Runner }, { FlmManager }, { prepare }] = await Promise.all([import("../core/runner.js"), import("../core/flm.js"), import("../sandbox/unkernel.js")]);
   const say = o.quiet ? () => {} : (m) => err(dim(m));

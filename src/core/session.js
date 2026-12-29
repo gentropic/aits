@@ -175,10 +175,11 @@ export class Session {
         if (this.coachPending) { const why = this.coachPending; this.coachPending = null; await this.#coach(why); }
         const msgs = this.#view();
         this.ac = new AbortController();
-        // the gate (opts.gate): the runner's spending cap and "is FastFlowLM up"; throwing a CapError ends the run
+        // the gate (opts.gate): the runner's spending cap, "is FastFlowLM up", plan usage only when attended; a CapError
+        // or an error with .stop ends the run
         if (this.opts.gate) {
           try { await this.opts.gate(this.worker, "worker"); }
-          catch (e) { if (e.name === "CapError") { this.#emit({ type: "error", message: e.message }); return this.#finish(e.message, "cap"); } throw e; }
+          catch (e) { if (e.name === "CapError" || e.stop) { this.#emit({ type: "error", message: e.message }); return this.#finish(e.message, e.stop || "cap"); } throw e; }
           if (this.interrupted) { this.#emit({ type: "interrupted" }); return this.#idle(); }
         }
         let r;

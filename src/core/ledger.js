@@ -1,5 +1,6 @@
 // Settings and the paid-model ledger.
 //   ~/.config/aits/config.json          {"dailyCapUSD": 1, "keepWarm": "plugged"}   (keepWarm: always | plugged | never)
+//                                       "chatgptBackground": true lets unattended runs use a ChatGPT plan (off by default)
 //   ~/.local/share/aits/spend/<date>.json  {"<model>": usd, ...}   one file per local day
 // Every session adds what its paid calls cost; the cap compares today's total with dailyCapUSD. Free models (local
 // lfm3, ":free" OpenRouter ones, anything priced at 0) are never counted or capped.

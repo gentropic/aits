@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { resolve } from "node:path";
 import { ensureDaemon } from "./client.js";
 import { SessionStore } from "../core/store.js";
-import { MODELS, defaultCoach } from "../models/table.js";
+import { MODELS, defaultCoach, planRefusal } from "../models/table.js";
 
 const TOOLS = [
   { name: "aits_run",
@@ -44,18 +44,20 @@ function report(id, w) {
   return lines.join("\n");
 }
 
-async function callTool(name, a) {
+export async function callTool(name, a) {
   if (name === "aits_sessions") {
     const list = SessionStore.list().slice(0, 12).map((m) => `${m.id}  ${m.title}  (${m.folder || "scratch"}, ${m.turns} turns, ${m.updated.slice(0, 16)})`);
     return list.join("\n") || "no sessions yet";
   }
+  if (name !== "aits_run" && name !== "aits_status") throw new Error(`no tool ${name}`);
+  if (name === "aits_run" && !a.task) throw new Error("task is required");
+  const model = a.model || process.env.AITS_MODEL || "lfm3";
+  const coach = a.coach === "none" ? null : a.coach || defaultCoach(model);
+  const refused = name === "aits_run" && planRefusal(model, coach);   // before the daemon is even started
+  if (refused) throw new Error(refused);
   const { conn } = await ensureDaemon();
   try {
     if (name === "aits_status") return report(a.session, await conn.request("wait", { sid: a.session }));
-    if (name !== "aits_run") throw new Error(`no tool ${name}`);
-    if (!a.task) throw new Error("task is required");
-    const model = a.model || process.env.AITS_MODEL || "lfm3";
-    const coach = a.coach === "none" ? null : a.coach || defaultCoach(model);
     const folder = a.folder ? resolve(a.folder) : null;
     const info = await conn.request("bg", { task: a.task, notify: false, params: { model, coach, check: a.check, folder, anchor: folder || process.cwd(),
                                                                                     maxSteps: a.max_steps || 40, files: {} } });

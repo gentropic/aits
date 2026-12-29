@@ -102,10 +102,12 @@ async function cli() {
     if (!o.task) { console.error("aits: --bg needs a task"); process.exit(2); }
     const { ensureDaemon } = await import("../src/daemon/client.js");
     const { folderFor } = await import("../src/cli/connect.js");
-    const { defaultCoach } = await import("../src/models/table.js");
+    const { defaultCoach, planRefusal } = await import("../src/models/table.js");
     const files = collectInputs(o.inputs, [o.out, o.log]);
     const { folder } = folderFor({ ...o, files });
     const coach = o.coach === "none" ? null : o.coach ?? defaultCoach(o.model);
+    const refused = planRefusal(o.model, coach);
+    if (refused) { console.error(`aits: ${refused}`); process.exit(2); }
     const { conn } = await ensureDaemon();
     const info = await conn.request("bg", { task: o.task + inputNote(files), params: { model: o.model, coach, check: o.check, folder, anchor: process.cwd(), maxSteps: o.maxSteps,
       files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, Buffer.from(v).toString("base64")])) } });

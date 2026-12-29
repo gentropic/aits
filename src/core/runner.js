@@ -10,6 +10,7 @@ import { Session } from "./session.js";
 import { SessionStore } from "./store.js";
 import { changesOf, describe, apply } from "../sandbox/diff.js";
 import { readConfig, spentToday, addSpend, isPaid, CapError, money, allowList, unallow } from "./ledger.js";
+import { planRefusal } from "../models/table.js";
 import { instructions, memoryDir, memoryPrompt, curate } from "./memory.js";
 import { findSkills, stageSkills, unstage, suggestSkills, SKILLS_NOTE } from "./skills.js";
 import { findCommands, expandCommand } from "./commands.js";
@@ -130,8 +131,12 @@ export class Runner {
     this.#emit(ev);
   }
 
-  /** Before every model call: start FastFlowLM for local models; enforce the paid cap. */
+  /** Before every model call: start FastFlowLM for local models; keep unattended runs off the ChatGPT plan; enforce the paid cap. */
   async #gate(model, role) {
+    if (model.spec.provider === "chatgpt" && (this.o.bg || this.o.interactive === false)) {
+      const why = planRefusal(model.name);
+      if (why) throw Object.assign(new Error(why), { stop: "plan" });
+    }
     if (model.spec.provider === "local") {
       if (this.env.flm) await this.env.flm.ensure({ onStart: () => this.#emit({ type: "status", note: "starting FastFlowLM (first local call; a few seconds)" }) });
       return;
