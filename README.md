@@ -14,7 +14,7 @@ sandbox does the rest ([docs/prompt-study](docs/prompt-study/round3/README.md)).
 runs anywhere Node does; the CLI, TUI and `aits -p` are developed on Windows and should mostly work elsewhere, but only
 Windows is tested. The daemon listens on a named pipe on Windows and a Unix socket elsewhere; its toasts are
 Windows-only. A model: an Anthropic or
-OpenRouter key, or a local OpenAI-compatible server; `lfm3`, the default, is [FastFlowLM](https://github.com/FastFlowLM/FastFlowLM)
+OpenRouter key, a ChatGPT plan (`aits login chatgpt`), or a local OpenAI-compatible server; `lfm3`, the default, is [FastFlowLM](https://github.com/FastFlowLM/FastFlowLM)
 on an AMD Ryzen AI NPU. Images in the TUI need a terminal with kitty graphics or Sixel (Windows Terminal 1.22+).
 
 ```sh
@@ -114,6 +114,18 @@ The cap counts every paid call (Haiku, Sonnet, paid OpenRouter models) across al
 asks once when the day's spend passes it; background, plain and MCP runs stop there. Local and free models are never
 counted. Settings: `~/.config/aits/config.json`; ledger: `~/.local/share/aits/spend/`.
 
+**ChatGPT plan.** `aits login chatgpt` signs in with ChatGPT in the browser (OpenAI's
+[Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) for open-source, locally hosted
+apps: you name and allow aits on OpenAI's page) and lists the models your account offers; then `aits -m chatgpt:<id>`,
+or `aits -m gpt` for the first one listed. Requests go to the public Responses API and count against your ChatGPT plan's
+usage limits (shared with your other apps), not dollars: they're outside the ledger and the daily cap, and the status
+line says "ChatGPT plan". Manage or limit it at <https://chatgpt.com/settings/usage>; reaching a limit stops the run
+with that link. **Only interactive TUI sessions use the plan by default**: `--bg`, MCP, `-p` and the ladder refuse
+plan models unless `~/.config/aits/config.json` has `"chatgptBackground": true`. Credentials live in
+`~/.config/aits/keys/chatgpt.json` (owner-only); `aits logout chatgpt` revokes and clears them. Status: built and
+tested offline against OpenAI's documented shapes; first real sign-in pending (see
+[docs/chatgpt-plan.md](docs/chatgpt-plan.md)).
+
 **MCP.** `aits mcp` is an MCP server on stdio with `aits_run`, `aits_status` and `aits_sessions`, so a Claude seat can
 hand a contained task to the sandbox (default lfm3 coached by Haiku). Results come back with the session id and, for a
 folder, the diff; applying is never done over MCP: `aits --resume <id>`, then `/apply`. Register it with
@@ -130,7 +142,8 @@ const result = await s.send("make the test pass");
 ```
 
 Models: `lfm3` (FastFlowLM on the NPU), `lfm3-or` (OpenRouter free), `haiku`, `sonnet`, `qwen4`, `openrouter:<id>`,
-`openai:<url>#<id>`. Keys: `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY`, or `~/.config/aits/keys/<provider>.key`.
+`openai:<url>#<id>`, and on a ChatGPT plan `chatgpt:<id>` / `gpt`. Keys: `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY`, or
+`~/.config/aits/keys/<provider>.key`; the ChatGPT plan uses `aits login chatgpt` instead of a key.
 The sandbox snapshot is built once into `~/.cache/aits/` (needs the network the first time).
 
 Tests: `npm test` (~30 s once the snapshot exists: unit, sandbox and a few network tests; `npm run test:fast` for the

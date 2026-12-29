@@ -1,6 +1,8 @@
 # Using a ChatGPT plan in aits: design note
 
-Status: **proposal, nothing built.** Written 2026-12-29 from OpenAI's docs as read that day. Arthur decides.
+Status: **option 1 built (2026-12-29), tested offline only; the first real sign-in is pending.** Written 2026-12-29
+from OpenAI's docs as read that day; Arthur said yes the same day. What was built, what the docs said that this note
+didn't, and what is still untested: [Built](#built-2026-12-29) at the end.
 
 ## The question
 
@@ -68,8 +70,75 @@ Haiku with an API key.
 3. **Reading Codex's `~/.codex/auth.json`, or calling `backend-api`.** No. The same rule as never reading
    `~/.claude.json`: aits doesn't borrow another app's credentials, and OpenAI's docs say not to use `backend-api`.
 
-## If Arthur says yes
+## If Arthur says yes (approved 2026-12-29; this was the plan)
 
 Build order: login + token refresh (tested against the real consent screen once, by Arthur in the browser) → Responses
 adapter with recorded-stream tests → model entry + status line → the ladder tasks on one GPT model next to Haiku, to see
 where it sits. Consent, approvals and any usage settings stay Arthur's clicks in OpenAI's pages.
+
+## Built (2026-12-29)
+
+- `aits login chatgpt` / `aits logout chatgpt [--forget]` (`src/models/chatgpt-auth.js`). Host id `urn:uuid:<v4>` in
+  `~/.config/aits/chatgpt-host-id`, made before the first sign-in and kept across sign-outs. Authorize with
+  `client_id=dynamic_agent_client`, `agent_name_hint=aits`, the host id, PKCE S256, fresh state and nonce, callback
+  `http://127.0.0.1:1455/auth/callback` (any free port if 1455 is taken; Codex uses 1455 too). Later sign-ins reuse the
+  issued `oaiapp_...` id with `login_hint`. `error=access_denied` stops before any exchange. The ID token is verified
+  against OpenAI's JWKS (RS256; iss, aud, exp, nonce); plan usage needs `chatgpt.tokens.use.direct` in the granted
+  scopes, and without it the sign-in is kept but marked off. The record (`keys/chatgpt.json`, 0600 on Unix, atomic) holds
+  client id, identity, tokens, scopes, expiry. Access tokens refresh 5 min before expiry (never before
+  `earliest_refresh_at` unless expired) under a lock file, re-reading the file first, so the daemon and an in-process
+  TUI never race a rotating refresh token; the rotated token is saved with the new access token. Dead refresh tokens
+  (`invalid_grant`, `refresh_token_reused`, ...) clear the tokens and ask for a new sign-in. Logout revokes the refresh
+  token (retries with backoff, says so if unconfirmed) and keeps the client and host ids. After sign-in, `GET /v1/models`
+  (filtered to `visibility == "list"`) is saved to `chatgpt-models.json` and printed; the first sign-in prints "You're
+  using your ChatGPT plan" with the Manage usage link.
+- `src/models/responses.js`: `POST https://api.openai.com/v1/responses`, `store:false`, `stream:true`, SSE over
+  node:https. System prompt as `instructions`; tools as one `aits` namespace of strict function tools; history as input
+  items; reasoning items (with `encrypted_content`) replayed without their ids. Plan error codes from the
+  errors-and-recovery page map to a stop (`PlanError`, run ends as "plan") or bounded retries (`..._usage_unavailable`,
+  `..._user_unavailable`, 5xx); a 401 forces one token refresh. Request ids are kept in error messages.
+- Models: `chatgpt:<id>` for any id, `gpt` = the first one the account listed at sign-in. No model id is hard-coded.
+  Price 0: outside the ledger and the cap. Window 200K / soft 100K unless the model list says otherwise (a guess). No
+  Haiku coach by default. TUI: "ChatGPT plan" in place of dollars and a one-time "Using ChatGPT plan · Manage usage" line.
+- Unattended runs (`--bg`, MCP `aits_run`, `-p`, the ladder) refuse plan models unless config.json has
+  `"chatgptBackground": true`. TUI sessions running inside aitsd are interactive and may use it.
+- Tests (all offline): `test/unit/chatgpt-auth.test.mjs` (PKCE, URL, callback, ID token, refresh on a fake clock,
+  the lock, whole login/logout against a fake OpenAI), `test/unit/responses.test.mjs` (synthetic SSE streams: text,
+  namespaced function calls, reasoning, usage, `response.failed`, admission errors), `test/unit/chatgpt-models.test.mjs`
+  and `test/sandbox/plan.test.mjs` (the refusal, through the real Runner gate with a fake model call).
+
+### Where the docs said more than this note (the docs win)
+
+- Tools must be grouped in a **namespace** (or sent as `additional_tools` input items), not plain top-level function
+  tools; function calls come back with `namespace`.
+- `{role: "system"}` items are rejected: the system prompt goes in `instructions`.
+- More fields are unsupported than the note listed: `background`, `conversation`, `max_tool_calls`, `metadata`,
+  `moderation`, `multi_agent`, `prompt`, `prompt_cache_retention`, `safety_identifier`, `top_logprobs`, `top_p`,
+  `truncation`, `user` (as well as `temperature`, `max_output_tokens`, `previous_response_id`). Also no `tool_search`.
+- Sign-out is **revoke** (the OIDC revocation endpoint, `token_type_hint=refresh_token`) then clear the tokens, keeping
+  the client id and host id for the next sign-in; not "delete the file" (`--forget` does that).
+- The ID token must be validated (signature and claims) and the granted scope checked; a declined plan scope is a
+  normal outcome to handle, not an error.
+- The token response carries `earliest_refresh_at`; refreshes must be serialised so two processes don't race.
+- The host id may be a JWK thumbprint URI (recommended), `urn:uuid:` (supported, used here) or `did:key`.
+- Remote VMs are a documented case (copy the credential file, keep the VM's own host id), so unattended use isn't
+  forbidden by the docs; keeping it opt-in is aits's own caution.
+- Plus: the five-hour usage limit is shared across every app using the plan; Pro has no five-hour limit.
+
+### Untested until the first real sign-in
+
+The consent screen and the exact callback (does it carry `client_id` and `iss`?), whether the authorize endpoint takes
+exactly this parameter set, the real SSE event mix on this route, whether input `function_call` items may carry
+`namespace`, whether `reasoning: {summary: "auto"}` is accepted (if refused as unsupported, aits drops it once and
+retries), the model list's fields (`context_window`?), the format of `earliest_refresh_at`, revocation, and
+`explorer.exe` opening a URL with `&` in it (the URL is printed as well). Not done on purpose: `id_token_hint` (the URL
+is printed for the person, and the docs ask to keep that hint out of output), several accounts, `force_reconsent`.
+
+### First sign-in
+
+1. `aits login chatgpt`. The browser opens OpenAI's page (or open the printed URL). Name the agent (aits), choose the
+   workspace, allow ChatGPT plan usage. The tab should say "Signed in"; the terminal prints the notice and your models.
+2. `aits -m gpt` (or `-m chatgpt:<id>` from the list), ask something small, then a task with a tool call or two. Check the
+   status line says "ChatGPT plan" and the reply streams back; then look at the app's usage at
+   <https://chatgpt.com/settings/usage>.
+3. If anything fails, the message names the HTTP status, the error code and the request id.
