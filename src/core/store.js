@@ -1,5 +1,6 @@
 // Sessions on disk: ~/.local/share/aits/sessions/<id>/ (or $AITS_DATA/sessions/<id>/)
-//   meta.json          id, title, anchor (the folder it belongs to), folder (mounted as /work, or null), model, ..., turns, cost
+//   meta.json          id, title, anchor (the folder it belongs to), folder (mounted as /work, or null), model, ..., turns, cost,
+//                      ctx and effort (the session's own --ctx / --effort, or null)
 //   turn-NNN.json      a checkpoint after each message from the person: transcript, harness state, /work manifest
 //   lock               pid of the process that has it open
 // File contents live once in ~/.local/share/aits/blobs/<sha256> and are shared by every turn and session, so a

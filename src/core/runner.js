@@ -27,6 +27,7 @@ export class Runner {
     const store = o.ephemeral ? null : SessionStore.create({ anchor: o.anchor, folder: o.folder, model: o.model, coach: o.coach, check: o.check });
     const r = new Runner(store, o, env);
     await r.#open(null);
+    r.#saveTuning();
     store?.checkpoint(0, r.session.checkpoint());
     return r;
   }
@@ -35,7 +36,8 @@ export class Runner {
   static async resume(meta, o = {}, env = {}) {
     const store = SessionStore.open(meta.id);
     const r = new Runner(store, { ...o, model: o.model || meta.model, coach: o.coach === undefined ? meta.coach : o.coach,
-                                  check: o.check ?? meta.check ?? undefined, folder: meta.folder, anchor: meta.anchor }, env);
+                                  check: o.check ?? meta.check ?? undefined, folder: meta.folder, anchor: meta.anchor,
+                                  ctx: o.ctx ?? meta.ctx ?? undefined, effort: o.effort ?? meta.effort ?? undefined }, env);
     await r.#open(store.load());
     return r;
   }
@@ -168,7 +170,16 @@ export class Runner {
   setModel(name) {
     const got = this.session.setWorker(name);
     if (this.store) { this.store.meta.model = got; this.store.saveMeta(); }
+    this.#saveTuning();
     return got;
+  }
+  /** The session's own --ctx / /ctx and --effort / /effort go in meta.json, so --continue and --resume bring them back
+   *  (null: the model's own, with config.json overrides). */
+  #saveTuning() {
+    if (!this.store) return;
+    const ctx = this.session.opts.ctx || null, effort = this.session.opts.effort || null;
+    if (this.store.meta.ctx === ctx && this.store.meta.effort === effort) return;
+    Object.assign(this.store.meta, { ctx, effort }); this.store.saveMeta();
   }
 
   /** /o <step>: the whole output of a step of this session (its spill file, else what the model got), or null. */
@@ -181,10 +192,10 @@ export class Runner {
 
   /** /ctx: the context size now, and setting this session's soft cap. */
   ctxInfo() { return this.session.ctxInfo(); }
-  setCtx(n) { return this.session.setCtx(n); }
+  setCtx(n) { const r = this.session.setCtx(n); this.#saveTuning(); return r; }
   /** /effort: the reasoning effort now (and its levels), and setting it. */
   effortInfo() { return this.session.effortInfo(); }
-  setEffort(level) { return this.session.setEffort(level); }
+  setEffort(level) { const r = this.session.setEffort(level); this.#saveTuning(); return r; }
 
   /** Save this session as a task the ladder can replay: the starting files, every message the person sent, a check. */
   saveTask({ name = "", check = "" } = {}) {
@@ -199,6 +210,7 @@ export class Runner {
       this.#emit({ type: "status", note: `skill hint: ${hint.join(", ")}` });
     }
     const res = await this.session.send(text);
+    this.#saveTuning();   // a refused effort level is forgotten during the turn
     this.store?.checkpoint(this.session.state.turns, this.session.checkpoint());
     const summary = this.pendingSummary();
     if (summary) this.#emit({ type: "pending", summary });

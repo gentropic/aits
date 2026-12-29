@@ -70,3 +70,24 @@ test("models without levels: /effort doesn't apply, --effort is dropped with a n
     assert.ok(notes().some((n) => /doesn't apply to lfm3/.test(n)));
   } finally { await r.close(); }
 });
+
+test("the session's own effort and ctx are saved with it and come back on resume", T, async () => {
+  const { SessionStore } = await import("../../src/core/store.js");
+  const r = await Runner.create({ model: "chatgpt:gpt-a", coach: null, bare: true, anchor, ctx: 120_000 }, {});
+  const id = r.id;
+  try {
+    r.setEffort("high");
+    assert.deepEqual([r.meta.ctx, r.meta.effort], [120_000, "high"]);
+    r.setCtx(90_000);
+    assert.equal(r.meta.ctx, 90_000);
+  } finally { await r.close(); }
+  const meta = SessionStore.open(id).meta;   // (list() shows only sessions with a turn)
+  assert.deepEqual([meta.ctx, meta.effort], [90_000, "high"]);
+  const back = await Runner.resume(meta, {}, {});
+  try {
+    assert.equal(back.effortInfo().effort, "high");
+    assert.equal(back.ctxInfo().soft, 90_000);
+  } finally { await back.close(); }
+  const over = await Runner.resume(meta, { effort: "low" }, {});   // an explicit --effort on resume wins
+  try { assert.equal(over.effortInfo().effort, "low"); } finally { await over.close(); }
+});
