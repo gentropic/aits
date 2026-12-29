@@ -171,6 +171,14 @@ export class Runner {
     return got;
   }
 
+  /** /o <step>: the whole output of a step of this session (its spill file, else what the model got), or null. */
+  stepOutput(n) {
+    const m = this.session.transcript.find((x) => x.role === "tool" && x._step === n);
+    if (!m) return null;
+    if (m._spill) { try { return { step: n, path: m._spill, text: this.readFile(m._spill).toString("utf8") }; } catch { } }
+    return { step: n, path: null, text: m._full ?? m.content ?? "" };
+  }
+
   /** /ctx: the context size now, and setting this session's soft cap. */
   ctxInfo() { return this.session.ctxInfo(); }
   setCtx(n) { return this.session.setCtx(n); }

@@ -19,7 +19,7 @@ on an AMD Ryzen AI NPU. Images in the TUI need a terminal with kitty graphics or
 
 ```sh
 npm link                                             # once: puts `aits` on PATH
-aits -m haiku                                        # the TUI: Esc stop · c coach · o full output; images inline (kitty, Sixel or half-blocks)
+aits -m haiku                                        # the TUI: Esc stop · c coach · o whole output; images inline (kitty, Sixel or half-blocks)
 aits --continue                                      # the latest session started in this folder
 aits --resume wan                                    # any session, from anywhere (picker; one match goes straight in)
 aits -p -m haiku "how many primes below 10^6?"       # progress on stderr, the answer on stdout
@@ -70,7 +70,7 @@ libraries imported. Things models habitually do just work:
   session) / p (permanently: kept in `~/.config/aits/config.json` "allow", patterns like `*.github.com` allowed;
   `/allow` lists them, `/allow rm fetch:site` takes one back). Plain runs refuse unless `--yes` or allowed permanently.
 
-**In the TUI.** A command's output streams as it runs. Tab completes commands, model names, `/fw` ports and `@paths`.
+**In the TUI.** Tool output is compact by default: while a command runs, its last 5 lines show live just above the status line; when it ends they go, and one line stays (`exit 0 · 698 ms · 23 lines · /o 4 shows them`) with the first 3 lines, or the last 10 if it failed. `o` (while it works) or `/o [step]` prints a whole output. `/out full` shows everything as it comes (as `--verbose` does), `/out quiet` only the exit line; `"output": "tail|full|quiet"` in config.json for good. Only the display changes: the model sees the same output either way. Tab completes commands, model names, `/fw` ports and `@paths`.
 `@src/x.py` in a message names that file precisely (it becomes `/work/src/x.py` plus a line confirming it exists; the
 agent reads what it needs). `/model` opens a menu of models by provider (arrows, Enter, Esc); `/model haiku` switches straight away (conversation and files carry over).
 `/save-task [name]` saves the session as a task: its starting files, every message you sent and a check command;

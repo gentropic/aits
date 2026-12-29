@@ -238,7 +238,8 @@ export class Session {
             catch (e) { res = { text: `error: ${e.message || e}`, exit: 1 }; }
           }
           if ((name === "edit" || name === "write") && res.exit === 0) this.state.files.add(args.path);
-          this.#emit({ type: "step.end", step, tool: name, exit: res.exit, output: res.text, spill: res.spill || null, ms: Math.round(res.ms || 0) });
+          this.#emit({ type: "step.end", step, tool: name, exit: res.exit, output: res.text, spill: res.spill || null, ms: Math.round(res.ms || 0),
+                       ...(res.full != null ? { lines: res.full.replace(/\s+$/, "").split("\n").length } : {}) });   // for the display: the model's copy may be cut
           const again = name === "run" && !stuck ? this.#repeatNote(args, res) : null;
           if (again) res = { ...res, text: `${res.text}\n${again}` };
           this.#toolResult(tc, res, step);

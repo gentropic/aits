@@ -78,17 +78,20 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
 
 ## 7. The interface
 - **Normal scrollback**, no fullscreen takeover: scroll, copy and pipe as usual.
-- **One live status line** at the bottom: model, turn, context used / 128K, cost, elapsed, a quiet spinner. The only
-  thing that redraws.
+- **A small live area** at the bottom, the only thing that redraws: the status line (model, turn, context used / soft
+  cap, cost or "ChatGPT plan", elapsed, a quiet spinner) and, while a command runs, a window of its last 5 lines (each
+  cut to the width, so 5 lines are 5 rows), erased when the step ends.
 - **A block per step**: the model's thinking dimmed, code with syntax colours, output trimmed with `[+312 lines]`,
   expandable.
 - **Images via the kitty graphics protocol** (kitty, WezTerm, Ghostty) **or Sixel** (Windows Terminal 1.22+, xterm,
   foot): plots, stereonets, variograms or any image the model makes appear inline; half-block fallback; a file path in
-  plain mode. A command's output streams while it runs (┆ lines).
+  plain mode. Output is printed once, compact: a summary line plus the first 3 lines (the last 10 on failure);
+  `o` / `/o [step]` prints a whole output, `/out tail|full|quiet` (config `"output"`) chooses; display only, the
+  model's view never changes.
 - Tab completion (commands, model names, /fw ports, @paths); `@path` names a file precisely (a reference, not an
   attachment: the agent reads what it needs, and LFM3's context isn't spent up front).
 - Diffs in colour; approvals in a clear box with `y / n / e(dit)`.
-- Keys: `Esc` interrupt, `c` coach (waits for a safe point between steps), `o` print the last full output.
+- Keys: `Esc` interrupt, `c` coach (waits for a safe point between steps), `o` print the last step's whole output (`/o <step>` for any step).
 - Plain ANSI, 256 colours, width-aware, no framework (~300-400 lines). `aits -p "task"` = plain text for scripts and
   other agents.
 

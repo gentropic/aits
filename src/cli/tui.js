@@ -8,6 +8,8 @@ import { Input } from "./input.js";
 import { MODELS, defaultCoach, isPlanName, parseCtx } from "../models/table.js";
 import { USAGE_URL, cachedModels } from "../models/chatgpt-auth.js";
 import { openMenu } from "./modelmenu.js";
+import { MODES, summarise, Tail, makeScreen } from "./outview.js";
+import { readConfig } from "../core/ledger.js";
 import { decodePNG, fit, toKitty, toSixel, toHalfBlocks } from "./image.js";
 import { tilde, ago } from "./picker.js";
 import { folderFor } from "./connect.js";
@@ -43,22 +45,8 @@ function wrap(text, w = proseW()) {
 const visible = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
 const cut = (s, w) => (visible(s).length <= w ? s : visible(s).slice(0, Math.max(0, w - 1)) + "…");
 
-// ---------------------------------------------------------------- the screen: scrollback + one status line
-const screen = {
-  status: "", live: false,
-  held: null,   // while the person is in /sh: what the agent printed meanwhile, shown afterwards
-  /** Print lines above the status line. */
-  print(text = "") {
-    if (this.held) { this.held.push(text); return; }
-    out.write("\r\x1b[2K" + text.replace(/\n/g, "\x1b[K\n") + "\n");
-    if (this.live) out.write(cut(this.status, cols() - 1));
-  },
-  hold() { this.held = []; },
-  release() { const h = this.held || []; this.held = null; for (const t of h) this.print(t); },
-  setStatus(s) { this.status = s; if (this.held) return; if (this.live) out.write("\r\x1b[2K" + cut(s, cols() - 1)); },
-  show() { this.live = true; out.write("\r\x1b[2K" + cut(this.status, cols() - 1)); },
-  hide() { this.live = false; out.write("\r\x1b[2K"); },
-};
+// ---------------------------------------------------------------- the screen: scrollback + a small live area
+const screen = makeScreen(out, cols);
 
 // ---------------------------------------------------------------- light syntax colouring
 const KW = { py: /\b(def|class|return|import|from|as|if|elif|else|for|while|in|not|and|or|try|except|finally|with|lambda|yield|None|True|False|print)\b/g,
@@ -133,12 +121,13 @@ async function probeTerminal() {
 
 const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (write changes to disk, after asking) · /undo (take back the last turn)
           /memory (what aits remembers about this project; the coach updates it when you quit)
+          /o [step] (a step's whole output; the last one by default) · /out tail|full|quiet (how tool output shows)
           /model (a menu) or /model <name> (switch the worker mid-session) · /ctx [n] (context size) · /save-task [name] (this session as a ladder task)
           !cmd (run a command in the sandbox; the agent sees it, /undo takes it back) · /sh (a shell in the sandbox)
           /forward (/fw) [port | off [port]] (open a server running in the sandbox on this machine's 127.0.0.1)
           /allow (the approvals kept for every session; /allow rm <command:key> takes one back) · /skills (what the agent can read up on)
           /exit (or /quit, /q, an empty line) · /help
-while it works: Esc stop after this step · c ask the coach · o show the last full output · s a shell in the machine of
+while it works: Esc stop after this step · c ask the coach · o the last step's whole output · s a shell in the machine of
           the step running now (you see its processes live) · Ctrl-C twice quits
 anything else you type is the next message to the model; ↑/↓ history, ←/→ Home/End, Ctrl-U/K/W, Tab completes commands
           and @paths, pastes keep their lines; @path names a file in /work precisely (the agent reads what it needs)
@@ -173,6 +162,11 @@ export async function runTUI(o) {
   const tick = setInterval(() => { st.spin++; if (st.phase !== "idle") screen.setStatus(statusLine()); }, 120);
 
   const approvals = [];
+  // tool output on screen (display only): tail | full | quiet (outview.js); --verbose means full
+  const cfgOut = readConfig().output;
+  let outMode = o.verbose ? "full" : MODES.includes(cfgOut) ? cfgOut : "tail";
+  const tail = new Tail(5);
+  const steps = new Map();   // step -> spill path, for /o <step> (older steps: from the transcript, runner.stepOutput)
   const STREAM_MAX = 200;
   const stream = { step: null, buf: "", lines: 0, cut: false };
   const streamLine = (l) => {
@@ -195,7 +189,14 @@ export async function runTUI(o) {
         else screen.print(cyan(`▸ ${ev.step} ${tool}`));
         break;
       }
-      case "step.output": {   // a run's output as it comes (long builds, installs): whole lines, up to STREAM_MAX of them
+      case "step.output": {   // a run's output as it comes (long builds, installs)
+        if (outMode !== "full") {   // tail: the last lines live above the status line; quiet: nothing until the end
+          if (tail.step !== ev.step) tail.reset(ev.step);
+          tail.push(ev.text);
+          if (outMode === "tail") screen.setTail(tail.view().map((l) => dim("  ┆ ") + l));
+          break;
+        }
+        // full: whole lines into the scrollback, up to STREAM_MAX of them
         if (stream.step !== ev.step) Object.assign(stream, { step: ev.step, buf: "", lines: 0, cut: false });
         stream.buf += ev.text;
         const parts = stream.buf.split("\n"); stream.buf = parts.pop();
@@ -203,7 +204,16 @@ export async function runTUI(o) {
         break;
       }
       case "step.end": {
-        st.phase = "thinking"; st.lastSpill = ev.spill;
+        st.phase = "thinking"; st.lastSpill = ev.spill; st.lastStep = ev.step; if (ev.spill) steps.set(ev.step, ev.spill);
+        if (outMode !== "full") {   // the window goes; one summary line, a few lines of the output, aits's notes
+          screen.setTail([]); tail.reset(null);
+          if (ev.tool !== "run") { screen.print((ev.exit === 0 ? dim : red)(`  exit ${ev.exit ?? "?"} · ${ev.ms} ms`)); break; }
+          const s = summarise({ output: ev.output, exit: ev.exit, ms: ev.ms, step: ev.step, lines: ev.lines, mode: outMode });
+          screen.print((ev.exit === 0 ? dim : red)(`  ${s.line}`));
+          if (s.shown.length) screen.print((s.fromEnd ? dim("  │ …") + "\n" : "") + s.shown.map((l) => dim("  │ ") + cut(l, blockW() - 5)).join("\n"));
+          if (s.notes.length) screen.print(block(s.notes.join("\n"), 4, "  │ ", (l) => l));
+          break;
+        }
         const body = String(ev.output || "").replace(/\n?\[exit -?\d+\]\s*$/, "");
         const streamed = stream.step === ev.step && stream.lines > 0;
         if (streamed && stream.buf) { streamLine(stream.buf); stream.buf = ""; }
@@ -268,7 +278,7 @@ export async function runTUI(o) {
     }
     if (key.name === "escape") { screen.print(yellow("  stopping after this step")); runner.interrupt(); }
     else if (str === "c") runner.coach();
-    else if (str === "o") showFullOutput();
+    else if (str === "o") showFullOutput(st.lastStep);
     else if (str === "s") { if (st.phase.startsWith("running")) shell({ liveOnly: true }); else screen.print(dim("  nothing is running in the sandbox right now (the model is thinking); press s during a step, or /sh when it waits")); }
   };
   // /sh (and s while a step runs): the terminal goes straight to a bash in the sandbox until it exits (or Ctrl-])
@@ -310,10 +320,18 @@ export async function runTUI(o) {
       for (const p of r.images || []) await showImage(p);
     } catch (e) { screen.print(red(`  ${e.message}`)); }
   }
-  async function showFullOutput() {
-    if (!st.lastSpill) { screen.print(dim("  no output yet")); return; }
-    try { screen.print(dim(`── ${st.lastSpill} ──`) + "\n" + (await runner.readFile(st.lastSpill)).toString("utf8") + dim("\n── end ──")); }
-    catch (e) { screen.print(dim(`  cannot read ${st.lastSpill}: ${e.message}`)); }
+  /** o (while it works) and /o [step]: the whole output of the last step, or of step n of this session. */
+  async function showFullOutput(step = st.lastStep) {
+    if (!step) { screen.print(dim("  no output yet")); return; }
+    try {
+      let r = null;
+      const spill = steps.get(step);
+      if (spill) r = { path: spill, text: (await runner.readFile(spill)).toString("utf8") };
+      else r = await runner.stepOutput(step);
+      if (!r) { screen.print(dim(`  no step ${step} in this session`)); return; }
+      const text = String(r.text).replace(/\n?\[exit -?\d+\]\s*$/, "");
+      screen.print(dim(`── step ${step}${r.path ? ` · ${r.path}` : ""} ──`) + "\n" + text + dim("\n── end ──"));
+    } catch (e) { screen.print(dim(`  cannot read step ${step}'s output: ${e.message}`)); }
   }
   // keyboard: one raw-mode handler for the whole session (input.js); keys go to onKey while the agent works
   const input = new Input(out);
@@ -322,7 +340,7 @@ export async function runTUI(o) {
   const keysOff = () => input.busy(null);
   // the next message (with history), when the agent waits; null = quit
   // Tab: commands, then their arguments (model names; ports something listens on in the sandbox)
-  const COMMANDS = ["/allow", "/allow rm", "/apply", "/skills", "/ctx", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
+  const COMMANDS = ["/allow", "/allow rm", "/apply", "/skills", "/ctx", "/o", "/out", "/out tail", "/out full", "/out quiet", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
   const fw = { ports: [], announced: new Set() };   // what listens in the kept machine (as of the last turn); ports already offered
   let custom = [];   // slash commands of your own (commands.js), loaded once the runner is up
   const complete = (text) => {
@@ -507,6 +525,14 @@ export async function runTUI(o) {
         if (!name) screen.print(dim(`  worker stays ${st.model}`));
       }
       if (name) { try { st.model = await runner.setModel(name); } catch (e) { screen.print(red(`  ${e.message}`)); } }   // the session announces it
+      msg = null; continue;
+    }
+    if (/^\/o(\s+\d+)?$/i.test(msg)) { await showFullOutput(+(msg.split(/\s+/)[1] || 0) || st.lastStep); msg = null; continue; }
+    if (/^\/out\b/i.test(msg)) {   // how tool output shows: tail | full | quiet, for this session
+      const m = msg.split(/\s+/)[1]?.toLowerCase();
+      if (!m) screen.print(dim(`  output: ${outMode} (tail: a live window, then a summary · full: everything · quiet: the exit line) · /out <mode>; for good: "output" in ~/.config/aits/config.json`));
+      else if (!MODES.includes(m)) screen.print(red(`  /out wants ${MODES.join(", ")}`));
+      else { outMode = m; screen.print(dim(`  output: ${m}`)); }
       msg = null; continue;
     }
     if (/^\/ctx\b/i.test(msg)) {   // the context size: bare shows it, /ctx <n> sets this session's soft cap
