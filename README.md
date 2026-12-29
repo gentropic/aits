@@ -14,7 +14,7 @@ sandbox does the rest ([docs/prompt-study](docs/prompt-study/round3/README.md)).
 runs anywhere Node does; the CLI, TUI and `aits -p` are developed on Windows and should mostly work elsewhere, but only
 Windows is tested. The daemon listens on a named pipe on Windows and a Unix socket elsewhere; its toasts are
 Windows-only. A model: an Anthropic or
-OpenRouter key, a ChatGPT plan (`aits login chatgpt`), or a local OpenAI-compatible server; `lfm3`, the default, is [FastFlowLM](https://github.com/FastFlowLM/FastFlowLM)
+OpenRouter key, a ChatGPT plan (`aits login chatgpt`), or a local OpenAI-compatible server; `lfm3`, the default, is [FastFlowLM](https://github.com/ROCm/FastFlowLM)
 on an AMD Ryzen AI NPU. Images in the TUI need a terminal with kitty graphics or Sixel (Windows Terminal 1.22+).
 
 ```sh

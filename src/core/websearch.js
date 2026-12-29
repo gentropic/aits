@@ -34,6 +34,12 @@ async function json(res, who) {
   try { return JSON.parse(text); } catch { throw new Error(`${who}: the reply wasn't JSON`); }
 }
 
+/** ChatGPT's search appends utm_source=openai to every URL it cites: drop it, keep everything else. */
+export function untag(url) {
+  try { const u = new URL(url); if (u.searchParams.get("utm_source") !== "openai") return url; u.searchParams.delete("utm_source"); return u.toString(); }
+  catch { return url; }
+}
+
 export const BACKENDS = {
   tavily: {
     available: () => !!keyFor("tavily"),
@@ -66,7 +72,7 @@ export const BACKENDS = {
       if (!model) throw new Error("chatgpt: no model list saved (aits login chatgpt)");
       // the lowest effort the model lists, if any: a search wants speed, not depth
       const levels = cachedModels().find((m) => m.slug === model)?.supported_reasoning_levels?.map((l) => l.effort) || [];
-      return (await webSearchResponses({ query: q, n, model, effort: levels.includes("low") ? "low" : null })).map((r) => ({ ...r, title: clip(r.title, 200), snippet: clip(r.snippet), source: "chatgpt" }));
+      return (await webSearchResponses({ query: q, n, model, effort: levels.includes("low") ? "low" : null })).map((r) => ({ ...r, url: untag(r.url), title: clip(r.title, 200), snippet: clip(r.snippet), source: "chatgpt" }));
     },
   },
 };

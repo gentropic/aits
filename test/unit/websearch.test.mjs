@@ -143,3 +143,11 @@ test("arguments and output format", () => {
   assert.match(W.HELP, /usage: websearch/);
   assert.equal(W.format([{ title: "T", url: "https://u", snippet: "s" }]), "1. T\n   https://u\n   s\n");
 });
+
+test("untag drops only ChatGPT's utm_source=openai", async () => {
+  const { untag } = await import("../../src/core/websearch.js");
+  assert.equal(untag("https://fastflowlm.com/?utm_source=openai"), "https://fastflowlm.com/");
+  assert.equal(untag("https://x.org/a?b=1&utm_source=openai"), "https://x.org/a?b=1");
+  assert.equal(untag("https://x.org/a?utm_source=news"), "https://x.org/a?utm_source=news");
+  assert.equal(untag("not a url"), "not a url");
+});
