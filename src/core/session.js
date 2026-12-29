@@ -10,6 +10,10 @@ import { appendFileSync } from "node:fs";
 import { open as openSandbox } from "../sandbox/unkernel.js";
 import { resolveModel, withCtx, ctxWarnings, imageLimit } from "../models/table.js";
 import { readConfig } from "./ledger.js";
+import * as Shoot from "./shoot.js";
+import { mkdtempSync as mkTemp, rmSync as rmTemp } from "node:fs";
+import { tmpdir as osTmp } from "node:os";
+import { join as joinPath, posix as guestPath } from "node:path";
 import { search as webSearch, planned as searchBackend, parseArgs as searchArgs, format as formatResults, HELP as SEARCH_HELP } from "./websearch.js";
 import { TOOLS, execTool } from "./tools.js";
 import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
@@ -510,6 +514,61 @@ export class Session {
         (this.looked ??= []).push({ path: a2, mime, data: data.toString("base64"), w, h, orig, crop: crop || null });
         this.#emit({ type: "look", path: a2, size: sent, orig, crop: crop || null, step: this.state.step });
         return out(call, `[${a2} (${orig.replace(" ", "x")}${crop ? `, cropped to ${crop}` : ""}) is attached to this result, sent at ${String(sent).replace(" ", "x")}]\n`);
+      },
+      // shoot PAGE (core/shoot.js): a host browser renders a file of the sandbox (copied out as it is now, unapplied
+      // edits included), a sandbox server (forwarded for the call), or an approved external site; the PNG goes to
+      // /work/.shots (left out of /diff) and is shown to the person; the model can then `look` at it
+      shoot: async (call) => {
+        const a = Shoot.parseArgs(call.args);
+        if (a.help) return { exitCode: call.args.length ? 2 : 0, ...(await out(call, Shoot.HELP)) };
+        const fail = async (m, code = 1) => ({ exitCode: code, ...(await say(call, `shoot: ${m}\n`)) });
+        if (a.error) return fail(a.error, 2);
+        const browser = Shoot.findBrowser();
+        if (!browser) return fail("no browser on the host to take it with (Microsoft Edge, Chrome or Chromium)");
+        const t = Shoot.classify(a.target, call.cwd || "/work");
+        let url, allowHost = null, tmp = null, opened = null;
+        try {
+          if (t.kind === "file") {
+            const mount = (this.opts.mounts || []).find((m) => t.guest === m.path || t.guest.startsWith(m.path + "/"));
+            if (mount) url = Shoot.fileUrl(joinPath(mount.dir, t.guest.slice(mount.path.length)));   // /attach and co: real files
+            else {
+              if (!t.guest.startsWith("/work/")) return fail(`${t.guest}: shoot renders files under /work or /attach`);
+              const rel = t.guest.slice(5), fs = this.box.fs;
+              if (fs.stat(rel)?.type !== "file") return fail(`${t.guest}: no such file`);
+              tmp = mkTemp(joinPath(osTmp(), "aits-shoot-"));
+              const dir = guestPath.dirname(rel);   // the page's folder, as the sandbox has it now (its assets ride along)
+              Shoot.materialize(fs, dir, joinPath(tmp, "page"));
+              url = Shoot.fileUrl(joinPath(tmp, "page", guestPath.relative(dir, rel)));
+            }
+          } else if (t.kind === "local") {
+            const had = this.box.forwards().find((f) => f.port === t.port);
+            let f = had;
+            if (!f) { try { f = await this.box.forward(t.port); opened = t.port; } catch (e) { return fail(`port ${t.port}: ${e.message}`); } }
+            url = `http://127.0.0.1:${f.hostPort}${t.path || "/"}`;
+          } else {
+            const ok = await this.#approval("fetch", t.host, `shoot ${t.url} (a browser on this machine loads it)`, true);
+            if (ok === "nobody") return fail(`${t.host} needs the person's approval, and nobody can answer in this run`);
+            if (!ok) return fail(`${t.host}: refused by the person`);
+            url = t.url; allowHost = t.host;
+          }
+          const r = await Shoot.capture({ browser, url, w: a.w, h: a.h, full: a.full, wait: a.wait, dom: a.dom, allowHost });
+          let dest = a.out ? (a.out.startsWith("/") ? a.out : `${(call.cwd || "/work").replace(/\/$/, "")}/${a.out}`) : null;
+          if (!dest) { const fs = this.box.fs, n = (fs.stat("/.shots") ? fs.list("/.shots").length : 0) + 1; dest = `/work/.shots/shot-${n}.png`; }
+          if (!dest.startsWith("/work/")) return fail(`-o: the PNG goes under /work (got ${dest})`);
+          if (dest.startsWith("/work/.shots/")) this.box.fs.writeFile(dest.slice(5), r.png);   // aits's own: not a change to the folder
+          else await this.box.write(dest, r.png);
+          this.#emit({ type: "image", step: this.state.step, path: dest });
+          const kb = Math.max(1, Math.round(r.png.length / 1024));
+          let text = `shoot: ${dest} (${r.w}x${r.h}, ${kb} KB) in ${(r.ms / 1000).toFixed(1)} s · look ${dest} to see it\n`;
+          if (a.console) text += r.console.length ? `console:\n${r.console.map((l) => `  ${l}`).join("\n")}\n` : "console: (nothing)\n";
+          else if (r.console.some((l) => /^(error|uncaught)/.test(l))) text += `(the page logged ${r.console.filter((l) => /^(error|uncaught)/.test(l)).length} error(s); --console shows them)\n`;
+          if (a.dom) text += `dom:\n${r.dom || ""}\n`;
+          return out(call, text);
+        } catch (e) { return fail(e.message); }
+        finally {
+          if (opened) this.box.unforward(opened);
+          if (tmp) rmTemp(tmp, { recursive: true, force: true });
+        }
       },
       // websearch [-n N] [--json] [--first] QUERY (core/websearch.js): results only, no approval (fetching a page still
       // asks); each search is an event the front ends show ("search")

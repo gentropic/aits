@@ -207,7 +207,7 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
   const changed = new Map();   // what changed under /work (relative paths): path -> "file" | "removed"
   let runChanged = new Set();  // /work paths written during the current call (for newImages)
   const note = (type, path, to) => {
-    if (path.startsWith("/.out")) return;
+    if (path.startsWith("/.out") || path.startsWith("/.shots")) return;   // aits's own files: spills, shoot's PNGs
     if (type === "remove") changed.set(path, "removed");
     else if (type === "rename") { changed.set(path, "removed"); changed.set(to, "file"); runChanged.add(to); }
     else if (type === "create" || type === "write" || type === "truncate") { changed.set(path, "file"); runChanged.add(path); }
@@ -423,7 +423,7 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
       restoreManifest(upper, work.manifest);
       const nextFs = work.kind === "overlay" ? new OverlayFs(folder || work.folder, { ...work, upper }) : upper;
       const from = fs.upper || fs;   // the spills carry over: the transcript still points at them
-      if (from.stat("/.out")) for (const n of from.list("/.out")) (nextFs.upper || nextFs).writeFile(`/.out/${n}`, from.readFile(`/.out/${n}`));
+      for (const d of ["/.out", "/.shots"]) if (from.stat(d)) for (const n of from.list(d)) (nextFs.upper || nextFs).writeFile(`${d}/${n}`, from.readFile(`${d}/${n}`));
       unwatch(); fs = nextFs; changed.clear(); unwatch = fs.onChange(({ type, path, to }) => note(type, path, to));
       tmp = new MemoryFs(); if (work.tmp) restoreManifest(tmp, work.tmp);
       home = new MemoryFs(); if (work.home) restoreManifest(home, work.home);

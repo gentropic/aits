@@ -35,6 +35,10 @@ aits (CLI/TUI) --> aitsd (resident daemon, optional)
   block in tool_result; Responses: input_image in function_call_output's array). Masked like any old output, it leaves
   "[image PATH, looked at in step N]". A model that can't see (lfm3) gets a note on inspecting it in code, exit 0.
   `"images": "off"` in config.json does the same for every model.
+- **Screenshots on the host: `shoot`.** A browser in the sandbox works but needs 3 GiB and 20-40 s a start
+  (docs/browser-probe.md), so `shoot` copies the page's folder out of the overlay and has the host's Edge / Chrome
+  render it over the DevTools protocol (viewport, full page, console, DOM), with DNS refused for all but loopback (and
+  an approved site); the PNG goes to /work/.shots, which /diff leaves out like .out.
 - `/work` is the task's space. The current directory can be mounted **read-only**; changes come back as a **diff the
   person approves**, never written straight to the host.
 - **Attachments** (/attach, @host path, a drop, Alt+V): copied, only on the person's action, into the session's

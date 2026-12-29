@@ -23,7 +23,7 @@ export function changesOf(ov) {
   const walk = (dir) => {
     for (const name of up.list(dir)) {
       const p = dir === "/" ? `/${name}` : `${dir}/${name}`;
-      if (p === "/.out") continue;
+      if (p === "/.out" || p === "/.shots") continue;   // aits's own: spilled outputs, shoot's screenshots
       const st = up.stat(p), r = real(ov, p);
       if (st.type === "dir") { if (!existsSync(r)) out.push({ path: p, kind: "dir", mode: st.mode }); walk(p); continue; }
       if (st.type === "symlink") { out.push({ path: p, kind: "symlink", target: up.readlink(p) }); continue; }

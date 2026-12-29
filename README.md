@@ -74,6 +74,13 @@ libraries imported. Things models habitually do just work:
   ChatGPT models whose list says so): scaled in the sandbox and attached to that command's result. Images you see in the
   TUI aren't sent on their own; the model looks when it wants to. A model that can't see gets a hint to inspect the
   image in code. `"images": "off"` in config.json turns it off for every model.
+- **`shoot page.html`** (or `shoot http://127.0.0.1:8000/`) takes a screenshot with a browser on the host (Edge on
+  Windows, else Chrome or Chromium): a file under /work or /attach as the sandbox has it now (its folder is copied out,
+  unapplied edits included), a server running in the sandbox (forwarded just for the call), or an external site (asks
+  per site, like curl). `--size 1280x800`, `--full` (the whole page), `--wait MS`, `--console` (console output and
+  uncaught errors), `--dom`, `-o out.png`. The PNG lands in `/work/.shots/` (left out of /diff) and shows in the TUI; the
+  model reads it with `look`. While it renders, the browser can't reach the network beyond loopback (and the approved
+  site). About 2-3 s a shot.
 - **`websearch "query"`** searches the web from the sandbox (numbered title, URL and snippet; `--json`, `-n N`,
   `--first`; in Python `import websearch; websearch.search("q", n=5)`). A query leaves the machine, so it asks like
   fetch: y (this search) / n / a (the rest of this session, kept on resume) / p (always: config.json "allow"
