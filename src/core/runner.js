@@ -80,7 +80,7 @@ export class Runner {
 
   /** The session's attachments (attach.js): sessions/<id>/attach, kept with it; a temp folder for runs that save nothing. */
   get attach() {
-    return this._attach ??= new Attachments(this.store ? join(this.store.dir, "attach") : (this._attachTmp = mkdtempSync(join(tmpdir(), "aits-attach-"))),
+    return this._attach ??= new Attachments(this.store ? join(this.store.dir, "attach") : join(this._attachTmp = mkdtempSync(join(tmpdir(), "aits-attach-")), "attach"),
                                             readConfig().attach?.exclude || []);
   }
   /** /attach, @/abs/path, a drop: copy host paths in. Returns {refs: [text], refused, warnings}. */

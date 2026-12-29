@@ -72,17 +72,17 @@ function copyTree(from, to, exclude, skipped) {
 }
 
 export class Attachments {
-  constructor(dir, exclude = []) { this.dir = dir; this.exclude = exclude; mkdirSync(dir, { recursive: true }); }
-  /** What's here now, numbered in the order it came: [{n, name, kind, guest, bytes, dir}]. */
+  constructor(dir, exclude = []) { this.dir = dir; this.exclude = exclude; mkdirSync(dir, { recursive: true }); this.index = `${dir}.index.json`; }
+  /** What's here now, numbered in the order it came: [{n, name, kind, guest, bytes, dir}]. The index sits next to the
+   *  folder, not in it, so it never shows in /attach (sessions from before kept it inside: read as a fallback). */
   list() {
-    let idx = [];
-    try { idx = JSON.parse(readFileSync(join(this.dir, ".index.json"), "utf8")); } catch { }
-    return idx;
+    for (const f of [this.index, join(this.dir, ".index.json")]) { try { return JSON.parse(readFileSync(f, "utf8")); } catch { } }
+    return [];
   }
   #add(name, kind, bytes, isDir = false) {
     const idx = this.list(), a = { n: idx.length + 1, name, kind, guest: `${GUEST}/${name}`, bytes, ...(isDir ? { dir: true } : {}) };
     idx.push(a);
-    writeFileSync(join(this.dir, ".index.json"), JSON.stringify(idx, null, 1));
+    writeFileSync(this.index, JSON.stringify(idx, null, 1));
     return a;
   }
   /** A free name: report.pdf, then report-2.pdf, report-3.pdf... */

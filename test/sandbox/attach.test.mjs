@@ -26,6 +26,7 @@ test("attach, read it in the sandbox, can't write it, not in /diff, still there 
     assert.match(r.attachBytes(Buffer.from("fakepng").toString("base64")), /^\[image 2: \/attach\/paste-1\.png\]$/);
     let x = await r.session.box.run("cat /attach/notes.txt; ls /attach", "sh");
     assert.match(x.full, /attached hello\n/); assert.match(x.full, /paste-1\.png/);
+    assert.doesNotMatch((await r.session.box.run("ls -a /attach", "sh")).full, /index\.json/, "the index lives next to the folder, not in it");
     x = await r.session.box.run("echo nope > /attach/notes.txt; echo rc=$?; rm /attach/paste-1.png; echo rc=$?", "sh");
     assert.match(x.full, /Read-only file system|rc=1/); assert.doesNotMatch(x.full, /rc=0/);
     assert.deepEqual(r.diff(), [], "attachments are not changes to the folder");
