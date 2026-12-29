@@ -28,7 +28,7 @@ async function cli() {
       options: {
         plain: { type: "boolean", short: "p" },
         model: { type: "string", short: "m" },
-        coach: { type: "string", short: "c" },
+        coach: { type: "string", short: "C" },
         in: { type: "string", short: "i", multiple: true },
         out: { type: "string", short: "o" },
         check: { type: "string" },
@@ -39,7 +39,7 @@ async function cli() {
         quiet: { type: "boolean", short: "q" },
         yes: { type: "boolean", short: "y" },
         help: { type: "boolean", short: "h" },
-        continue: { type: "boolean" },
+        continue: { type: "boolean", short: "c" },
         resume: { type: "boolean", short: "r" },
         list: { type: "boolean" },
         pick: { type: "boolean" },

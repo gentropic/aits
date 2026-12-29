@@ -200,7 +200,7 @@ usage: aits [options] ["task"]                       on a terminal: the interact
 
   -m, --model NAME     worker model (default: $AITS_MODEL or lfm3). Known: ${Object.keys(MODELS).join(", ")},
                        openrouter:<id>, openai:<url>#<id>, chatgpt:<id> / gpt (your ChatGPT plan; aits login chatgpt)
-  -c, --coach NAME     coach model, or "none" (default: haiku if an Anthropic key is set and the worker isn't Claude or ChatGPT)
+  -C, --coach NAME     coach model, or "none" (default: haiku if an Anthropic key is set and the worker isn't Claude or ChatGPT)
   -i, --in PATH        copy a file or directory into /work (repeatable; "." = the current directory's contents)
       --no-mount       TUI: a scratch /work instead of this folder (the default mounts it read-only, changes via /apply)
   -o, --out DIR        copy the files the agent created or changed into DIR afterwards
@@ -227,7 +227,7 @@ ChatGPT plan (Sign in with ChatGPT; usage counts against your plan, not dollars;
   aits logout chatgpt  revoke and clear the tokens (--forget: the app registration too)
 
 sessions (TUI only; saved under ~/.local/share/aits):
-      --continue       resume the latest session started in this folder
+  -c, --continue       resume the latest session started in this folder
   -r, --resume [words] pick a session to resume, from anywhere (one match: straight in)
       --list           list saved sessions
       --pick [words]   print "id<TAB>folder" of the picked session (for a shell function that cds there)

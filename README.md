@@ -20,7 +20,7 @@ on an AMD Ryzen AI NPU. Images in the TUI need a terminal with kitty graphics or
 ```sh
 npm link                                             # once: puts `aits` on PATH
 aits -m haiku                                        # the TUI: Esc stop · c coach · o whole output; images inline (kitty, Sixel or half-blocks)
-aits --continue                                      # the latest session started in this folder
+aits -c                                              # (--continue) the latest session started in this folder
 aits --resume wan                                    # any session, from anywhere (picker; one match goes straight in)
 aits -p -m haiku "how many primes below 10^6?"       # progress on stderr, the answer on stdout
 aits -p -i . -o fixed --check "python3 test.py" "make the test pass"   # copy files in, keep what changed
@@ -29,7 +29,7 @@ aits -p --json "..." | jq -c 'select(.type=="step.end")'               # every e
 ```
 Exit status: 0 done, 1 check still failing or out of steps, 2 error, 130 interrupted (Ctrl-C once stops after the
 current step, twice quits). The default worker is `lfm3` (FastFlowLM on the NPU, `flm serve lfm3:1.7b -c 131072`),
-coached by Haiku when an Anthropic key is set; `-m` / `AITS_MODEL` and `-c` / `AITS_COACH` change them. `aits -h` for the rest.
+coached by Haiku when an Anthropic key is set; `-m` / `AITS_MODEL` and `-C` / `AITS_COACH` change them. `aits -h` for the rest.
 
 **Your folder.** `aits` in a project folder shows it to the agent as `/work`, read-only underneath: every change stays
 in memory on top until you `/apply` it (all, or file by file; also offered when you quit, and kept in the session if
