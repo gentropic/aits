@@ -45,9 +45,15 @@ test("pipget: what the sandbox already has is skipped, not downloaded", T, async
   assert.equal(put.length, 0);
 });
 
-test("pipget: a name that doesn't exist on PyPI throws pip's error", T, async () => {
+test("pipget: a name that doesn't exist on PyPI throws pip's error (once the person said yes to asking)", T, async () => {
   await assert.rejects(pipget({
     specs: ["this-package-does-not-exist-aits-test-0xdeadbeef"], installed: {},
-    approve: async () => false, put: async (f) => f, say: async () => {},
+    approve: async () => true, put: async (f) => f, say: async () => {},
   }), /No matching distribution|Could not find a version/);
+});
+
+test("pipget: refused before resolving, so PyPI is never asked about it", T, async () => {
+  const r = await pipget({ specs: ["this-package-does-not-exist-aits-test-0xdeadbeef"], installed: {},
+    approve: async () => false, put: async (f) => f, say: async () => {} });
+  assert.deepEqual(r.refused, ["this-package-does-not-exist-aits-test-0xdeadbeef"]);
 });

@@ -4,7 +4,9 @@
 //      only (nothing can be compiled in there): `pip install --dry-run --report`, nothing installed on the host;
 //   2. drop what the sandbox already has (it sends its installed list), unless asked to upgrade it;
 //   3. packages outside PyPI's ~15,000 most downloaded (hugovk/top-pypi-packages, cached a week) need the person's OK:
-//      the guard against slopsquatting (made-up names a model reaches for, registered by someone hoping it will);
+//      the guard against slopsquatting (made-up names a model reaches for, registered by someone hoping it will). A
+//      requested name is asked about BEFORE step 1, so a name nobody approved never reaches PyPI; dependencies the
+//      resolution brings in are asked about after it;
 //   4. download each wheel (cached in ~/.cache/aits/wheels), check its sha256, and put it in the session's /tmp, where
 //      the guest installs it into ~/.local (which persists between calls).
 import { execFile } from "node:child_process";
@@ -77,22 +79,32 @@ async function download(w) {
  * approve(description, key) -> true/false/"nobody"; put(file, buffer) -> guest path; say(text): a line for the person.
  * Returns {wheels: [guest paths], skipped: [names already there], refused: [names]}.
  */
-export async function pipget({ specs, installed = {}, upgrade = false, approve, put, say, python = process.env.AITS_PIP_PYTHON || "python" }) {
+export async function pipget({ specs, installed = {}, upgrade = false, approve, put, say, python = process.env.AITS_PIP_PYTHON || "python",
+                               resolveWith = resolve, topWith = topPackages, downloadWith = download }) {
   const wanted = new Set(specs.map((s) => norm(String(s).split(/[<>=!~;\[\s]/)[0])));
-  const plan = await resolve(specs, python);
+  const top = await topWith();
+  const refused = [], asked = new Set();
+  // the requested names first, before anything is sent to PyPI
+  for (const s of specs) {
+    const n = norm(String(s).split(/[<>=!~;\[\s]/)[0]);
+    if (top?.has(n) || asked.has(n)) continue;
+    asked.add(n);
+    const ok = await approve(`pip install ${s} (${top ? "not among PyPI's 15,000 most downloaded" : "the popular-packages list is unavailable"}: check the name is what you meant; nothing has been asked of PyPI yet)`, n);
+    if (ok !== true) refused.push(String(s));
+  }
+  if (refused.length) return { wheels: [], skipped: [], refused };
+  const plan = await resolveWith(specs, python);
   const todo = plan.filter((w) => !(norm(w.name) in installed) || (upgrade && wanted.has(norm(w.name))));
   const skipped = plan.filter((w) => !todo.includes(w)).map((w) => w.name);
-  const top = await topPackages();
-  const unknown = todo.filter((w) => !top || !top.has(norm(w.name)));
-  const refused = [];
+  const unknown = todo.filter((w) => (!top || !top.has(norm(w.name))) && !asked.has(norm(w.name)));   // dependencies it brought
   for (const w of unknown) {
-    const ok = await approve(`pip install ${w.name} ${w.version} (${top ? "not among PyPI's 15,000 most downloaded" : "the popular-packages list is unavailable"}: check the name is what you meant)`, norm(w.name));
+    const ok = await approve(`pip install ${w.name} ${w.version} (a dependency, ${top ? "not among PyPI's 15,000 most downloaded" : "the popular-packages list is unavailable"}: check the name is what you meant)`, norm(w.name));
     if (ok !== true) refused.push(w.name);
   }
   if (refused.length) return { wheels: [], skipped, refused };
   const wheels = [];
   for (const w of todo) {
-    const b = await download(w);
+    const b = await downloadWith(w);
     await say(`pip (aits): ${w.name} ${w.version} (${b.length >= 1 << 20 ? `${(b.length / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(b.length / 1024))} KB`}, PyPI wheel)\n`);
     wheels.push(await put(w.file, b));
   }
