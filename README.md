@@ -59,7 +59,8 @@ call gets a fresh machine (~150-250 ms) with your files mounted; a Python run go
 libraries imported. Things models habitually do just work:
 - `plt.show()` saves the figure into /work (shown to you); images saved under /work appear in the terminal.
 - **pip works**: `pip install X` (also `pip3`, `python -m pip`) fetches wheels from PyPI through aits on the host, for
-  the sandbox's platform; packages among PyPI's ~15,000 most downloaded install straight away, others ask you first.
+  the sandbox's platform; packages among PyPI's ~15,000 most downloaded install straight away, others ask you first, before
+  anything is sent to PyPI (a name you refuse never leaves the machine; a dependency it pulls in asks after).
   They go to `~/.local` and stay for the session. `apt install python3-X` / `apk add py3-X` become `pip install X`;
   other system packages give a plain no. `sudo` runs the command as the user.
 - **A server started with `&` keeps running**: a call that leaves a process running keeps its machine for the next
@@ -74,8 +75,10 @@ libraries imported. Things models habitually do just work:
   TUI aren't sent on their own; the model looks when it wants to. A model that can't see gets a hint to inspect the
   image in code. `"images": "off"` in config.json turns it off for every model.
 - **`websearch "query"`** searches the web from the sandbox (numbered title, URL and snippet; `--json`, `-n N`,
-  `--first`; in Python `import websearch; websearch.search("q", n=5)`). Results only, so no approval; reading a page
-  is still `curl`/`fetch`, which asks. The host does the search: with a ChatGPT-plan worker it asks the plan's own web
+  `--first`; in Python `import websearch; websearch.search("q", n=5)`). A query leaves the machine, so it asks like
+  fetch: y (this search) / n / a (the rest of this session, kept on resume) / p (always: config.json "allow"
+  `"websearch": ["*"]`); the box shows the full query and the backend. Unattended runs search only if allowed for good
+  (or `--yes`). Reading a page is still `curl`/`fetch`, which asks per site. The host does the search: with a ChatGPT-plan worker it asks the plan's own web
   search first (a side request that counts against the plan, interactive sessions only unless `"chatgptBackground"`),
   then [Tavily](https://docs.tavily.com/) (`~/.config/aits/keys/tavily.key` or `TAVILY_API_KEY`), then
   [Brave Search](https://api-dashboard.search.brave.com/) (`brave.key` or `BRAVE_API_KEY`); other workers start at
@@ -83,6 +86,14 @@ libraries imported. Things models habitually do just work:
   providers enforce their own quotas. Each search shows as `⌕ websearch "q" · tavily · 8 results`.
 
 **In the TUI.** Tool output is compact by default: while a command runs, its last 5 lines show live just above the status line; when it ends they go, and one line stays (`exit 0 · 698 ms · 23 lines · /o 4 shows them`) with the first 3 lines, or the last 10 if it failed. `o` (while it works) or `/o [step]` prints a whole output. `/out full` shows everything as it comes (as `--verbose` does), `/out quiet` only the exit line; `"output": "tail|full|quiet"` in config.json for good. Only the display changes: the model sees the same output either way. Tab completes commands, model names, `/fw` ports and `@paths`.
+**Attaching files**: `/attach <paths>` (Tab completes host paths), `@C:\path\report.pdf` or `@"C:\with spaces\x.csv"` in a
+message, dropping files on the terminal (a paste that is only paths asks "attach N files?"; Esc keeps the text), or
+**Alt+V** (a clipboard image becomes `paste-N.png`; files copied in Explorer come along too; text pastes as text). They're
+copied into the session's own folder, read-only at `/attach` in the sandbox (never in /diff, kept with the session),
+and the message gets a reference such as `[file 1: /attach/report.pdf (240 KB)]` or `[image 2: /attach/paste-1.png]`;
+the model reads files with the usual tools and images with `look`. Credential places (`~/.ssh`, `~/.aws`, aits's
+keys, `~/.claude`, `~/.codex`, browser profiles...) and secret-looking files (`.env`, `*.pem`, `id_rsa`) are refused;
+add your own with `"attach": {"exclude": ["*.kdbx", "C:\\private\\**"]}` in config.json.
 `@src/x.py` in a message names that file precisely (it becomes `/work/src/x.py` plus a line confirming it exists; the
 agent reads what it needs). `/model` opens a menu of models by provider (arrows, Enter, Esc); `/model haiku` switches straight away (conversation and files carry over).
 `/save-task [name]` saves the session as a task: its starting files, every message you sent and a check command;

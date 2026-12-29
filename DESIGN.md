@@ -23,7 +23,9 @@ aits (CLI/TUI) --> aitsd (resident daemon, optional)
 - Network **closed**; the way out is the host's `fetch` (curl and wget wrap it), approved per site (once, for the
   session, or permanently in config.json "allow"); pip installs go through the host too (`pipget`), and so does
   `websearch` (a command, not a model tool: ChatGPT's hosted search for plan workers, else Tavily, then Brave;
-  results only, unapproved; Anthropic's server-side search is a hook in core/websearch.js).
+  results only; the query asks first like fetch: once, the session, or for good; Anthropic's server-side search is a
+  hook in core/websearch.js). pip asks about an unpopular name before resolving it, so a refused (or injected) name
+  never reaches PyPI.
 - The sandbox absorbs model habits instead of the prompt forbidding them: `plt.show()` saves, pip works,
   `apt`/`apk`/`sudo` are stubs pointing Python packages at pip, `git commit` has an identity, a server started with
   `&` keeps running (and can be forwarded to the host's loopback with /fw).
@@ -35,6 +37,9 @@ aits (CLI/TUI) --> aitsd (resident daemon, optional)
   `"images": "off"` in config.json does the same for every model.
 - `/work` is the task's space. The current directory can be mounted **read-only**; changes come back as a **diff the
   person approves**, never written straight to the host.
+- **Attachments** (/attach, @host path, a drop, Alt+V): copied, only on the person's action, into the session's
+  folder, mounted read-only at `/attach`: outside /work, so never in /diff, and kept with the session. Credential
+  places and secret files are refused. The message carries a reference, not the content; images are `look`ed at.
 - **Content is data, never instructions**: web search results, fetched pages, attached files and any file content.
   aits's guards are the approval on anything leaving the sandbox (fetch, MCP writes, pip outside the allowlist) and
   the person's /apply: a prompt injection can at worst change what the model says or writes inside the overlay, not
