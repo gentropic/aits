@@ -33,12 +33,16 @@ test("signed in: gpt is the account's first listed model; plan usage isn't paid"
   list([{ slug: "gpt-first", display_name: "First", context_window: 400_000 }, { slug: "gpt-second", display_name: "Second" }]);
   const g = resolveModel("gpt");
   assert.equal(g.spec.provider, "chatgpt"); assert.equal(g.spec.model, "gpt-first");
-  assert.equal(g.spec.window, 400_000); assert.equal(g.spec.soft, 100_000);
+  assert.equal(g.spec.window, 400_000, "the list's own context_window wins"); assert.equal(g.spec.soft, 200_000, "soft = half the window");
   assert.equal(typeof g.chat, "function");
   assert.equal(isPaid(g.spec), false, "not counted by the ledger or the daily cap");
   const c = resolveModel("chatgpt:gpt-second");
-  assert.equal(c.spec.model, "gpt-second"); assert.equal(c.spec.window, 200_000);
-  assert.equal(resolveModel("chatgpt:anything-else").spec.model, "anything-else", "an explicit id is passed through");
+  assert.equal(c.spec.model, "gpt-second"); assert.equal(c.spec.window, 272_000, "not in the list or Codex's table: Codex's fallback");
+  const a = resolveModel("chatgpt:anything-else");
+  assert.equal(a.spec.model, "anything-else", "an explicit id is passed through");
+  assert.equal(resolveModel("chatgpt:gpt-6.2-sol").spec.window, 500_000, "Codex's bundled metadata");
+  assert.equal(resolveModel("chatgpt:gpt-6.2-sol").spec.soft, 250_000);
+  assert.equal(resolveModel("chatgpt:gpt-5.5").spec.window, 272_000);
 });
 
 test("plan usage not granted at sign-in: refused like signed out", () => {

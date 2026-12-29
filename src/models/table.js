@@ -48,13 +48,24 @@ export function planRefusal(...names) {
   return n && !readConfig().chatgptBackground ? `${n}: ${PLAN_UNATTENDED}` : null;
 }
 
+// Context windows when the account's model list doesn't say: Codex's bundled metadata (openai/codex,
+// codex-rs/models-manager/models.json, read 2026-12-29; its default context_window, not max_context_window), and
+// Codex's own fallback for an unknown slug, 272K.
+export const CHATGPT_WINDOWS = {
+  "gpt-6.3-astra": 272_000, "gpt-6.2-sol": 500_000, "gpt-6.2-astra": 272_000, "gpt-6.1-sol": 500_000, "gpt-6.1-terra": 500_000,
+  "gpt-6-astra": 272_000, "gpt-6-sol": 272_000, "gpt-6-luna": 272_000,
+  "gpt-5.6-sol": 272_000, "gpt-5.6-terra": 272_000, "gpt-5.6-luna": 272_000, "gpt-5.5": 272_000,
+};
+export const chatgptWindow = (slug, list = cachedModels()) => list.find((m) => m.slug === slug)?.context_window || CHATGPT_WINDOWS[slug] || 272_000;
+
 function chatgptSpec(name) {
   const list = cachedModels();
   const slug = name === "gpt" ? list[0]?.slug : name.slice(8);
   if (!slug) throw new Error(name === "gpt" ? "gpt is the first model your ChatGPT account lists, and no list is saved yet: run `aits login chatgpt` (or use -m chatgpt:<id>)"
                                             : "chatgpt:<id> wants a model id (aits login chatgpt lists them)");
-  const window = list.find((m) => m.slug === slug)?.context_window || 200_000;   // the list may not say; 200K is a guess
-  return { provider: "chatgpt", model: slug, window, soft: Math.min(100_000, Math.floor(window / 2)), price: { in: 0, out: 0 }, plan: true };
+  // soft = half the window: masking keeps calls fast; plan usage isn't priced per token, so no lower cost cap
+  const window = chatgptWindow(slug, list);
+  return { provider: "chatgpt", model: slug, window, soft: Math.floor(window / 2), price: { in: 0, out: 0 }, plan: true };
 }
 
 /** Resolve a model name to { name, spec, chat(messages, tools, {signal, maxTokens}) }. */

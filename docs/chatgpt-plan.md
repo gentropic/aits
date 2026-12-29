@@ -98,8 +98,12 @@ where it sits. Consent, approvals and any usage settings stay Arthur's clicks in
   errors-and-recovery page map to a stop (`PlanError`, run ends as "plan") or bounded retries (`..._usage_unavailable`,
   `..._user_unavailable`, 5xx); a 401 forces one token refresh. Request ids are kept in error messages.
 - Models: `chatgpt:<id>` for any id, `gpt` = the first one the account listed at sign-in. No model id is hard-coded.
-  Price 0: outside the ledger and the cap. Window 200K / soft 100K unless the model list says otherwise (a guess). No
-  Haiku coach by default. TUI: "ChatGPT plan" in place of dollars and a one-time "Using ChatGPT plan · Manage usage" line.
+  Price 0: outside the ledger and the cap. Context window: the account's model list if it carries `context_window`,
+  else Codex's bundled metadata (openai/codex `codex-rs/models-manager/models.json`, read 2026-12-29: 500K for
+  gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra; 272K for the other listed slugs; its default `context_window`, not the 872K
+  `max_context_window`), else Codex's fallback, 272K. Soft limit (where masking starts) = half the window: plan usage
+  isn't priced per token, so the soft cap is only about keeping calls fast. The saved model list keeps the raw
+  `/v1/models` entries too, to see what this route returns. No Haiku coach by default. TUI: "ChatGPT plan" in place of dollars and a one-time "Using ChatGPT plan · Manage usage" line.
 - Unattended runs (`--bg`, MCP `aits_run`, `-p`, the ladder) refuse plan models unless config.json has
   `"chatgptBackground": true`. TUI sessions running inside aitsd are interactive and may use it.
 - Tests (all offline): `test/unit/chatgpt-auth.test.mjs` (PKCE, URL, callback, ID token, refresh on a fake clock,
@@ -130,7 +134,7 @@ where it sits. Consent, approvals and any usage settings stay Arthur's clicks in
 The consent screen and the exact callback (does it carry `client_id` and `iss`?), whether the authorize endpoint takes
 exactly this parameter set, the real SSE event mix on this route, whether input `function_call` items may carry
 `namespace`, whether `reasoning: {summary: "auto"}` is accepted (if refused as unsupported, aits drops it once and
-retries), the model list's fields (`context_window`?), the format of `earliest_refresh_at`, revocation, and
+retries), the model list's fields (does it carry `context_window`? the raw entries are saved in `chatgpt-models.json`), the format of `earliest_refresh_at`, revocation, and
 `explorer.exe` opening a URL with `&` in it (the URL is printed as well). Not done on purpose: `id_token_hint` (the URL
 is printed for the person, and the docs ask to keep that hint out of output), several accounts, `force_reconsent`.
 

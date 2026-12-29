@@ -6,7 +6,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { statSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { statSync, rmSync, existsSync, writeFileSync, readFileSync } from "node:fs";
 import * as A from "../../src/models/chatgpt-auth.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -205,6 +205,8 @@ test("login: registers, validates, saves 0600, shows the plan notice once, lists
   assert.match(all, /chatgpt:gpt-x/); assert.ok(!/hidden/.test(all));
   assert.ok(!all.includes("AT-login") && !all.includes("RT-login"), "no token in the output");
   assert.deepEqual(A.cachedModels().map((m) => m.slug), ["gpt-x"]);
+  const file = JSON.parse(readFileSync(A.modelsPath(), "utf8"));
+  assert.deepEqual(file.raw.map((m) => m.slug), ["gpt-x", "hidden"], "the raw entries are kept");
 
   // signing in again: the saved client id, no agent_name_hint, no second notice
   posts = []; said.length = 0;

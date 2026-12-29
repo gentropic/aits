@@ -240,13 +240,15 @@ export function listen(port = PORT) {
   });
 }
 
-/** The models this account may use: [{slug, display_name, context_window?}] in the server's order. */
+/** The models this account may use: [{slug, display_name, context_window?}] in the server's order. The whole
+ *  response's entries are saved too (raw), to see what fields this route really returns. */
 export async function fetchModels(token) {
   const res = await net.getJSON(MODELS_URL, token);
   if (res.status !== 200) throw new Error(`listing models failed: ${oauthError(res)}`);
-  const list = (res.json?.models || []).filter((m) => m.visibility === "list")
+  const raw = res.json?.models || [];
+  const list = raw.filter((m) => m.visibility === "list")
     .map((m) => ({ slug: m.slug, display_name: m.display_name || m.slug, ...(m.context_window ? { context_window: m.context_window } : {}) }));
-  writeFileSync(modelsPath(), JSON.stringify({ fetched_at: new Date(clock.now()).toISOString(), models: list }, null, 2) + "\n");
+  writeFileSync(modelsPath(), JSON.stringify({ fetched_at: new Date(clock.now()).toISOString(), models: list, raw }, null, 2) + "\n");
   return list;
 }
 export function cachedModels() { try { return JSON.parse(readFileSync(modelsPath(), "utf8")).models || []; } catch { return []; } }
