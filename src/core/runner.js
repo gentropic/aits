@@ -55,7 +55,7 @@ export class Runner {
   async #open(cp) {
     this.session = await Session.create({
       model: this.o.model, coach: this.o.coach || null, files: cp ? {} : this.o.files || {}, folder: this.folder,
-      check: this.o.check, maxSteps: this.o.maxSteps || 40, logFile: this.o.log, interactive: this.o.interactive !== false,
+      check: this.o.check, maxSteps: this.o.maxSteps || 40, logFile: this.o.log, interactive: this.o.interactive !== false, ctx: this.o.ctx || undefined,
       // fetch & co.: ask the person in the TUI; plain mode only with --yes; background and MCP runs can't ask
       approve: this.o.bg ? "refuse" : this.o.interactive === false ? (this.o.yes ? "yes" : "refuse") : "ask",
       // o.system replaces the built-in prompt; o.bare drops the extras (folder note, AGENTS.md, memory, MCP): the prompt study
@@ -170,6 +170,10 @@ export class Runner {
     if (this.store) { this.store.meta.model = got; this.store.saveMeta(); }
     return got;
   }
+
+  /** /ctx: the context size now, and setting this session's soft cap. */
+  ctxInfo() { return this.session.ctxInfo(); }
+  setCtx(n) { return this.session.setCtx(n); }
 
   /** Save this session as a task the ladder can replay: the starting files, every message the person sent, a check. */
   saveTask({ name = "", check = "" } = {}) {

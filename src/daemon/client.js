@@ -131,6 +131,8 @@ export class RemoteRunner {
   curateMemory() { return this.#call("curateMemory"); }
   memoryIndex() { return this.#call("memoryIndex"); }
   setModel(name) { return this.#call("setModel", name); }
+  ctxInfo() { return this.#call("ctxInfo"); }
+  setCtx(n) { return this.#call("setCtx", n); }
   saveTask(o) { return this.#call("saveTask", o); }
   async close() { await this.#call("close").catch(() => {}); this.conn.end(); }
 }

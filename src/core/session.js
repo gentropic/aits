@@ -8,7 +8,7 @@
 //          |"idle"|"done"|"interrupted"|"error", ...}. No terminal, no I/O of its own: front ends render events.
 import { appendFileSync } from "node:fs";
 import { open as openSandbox } from "../sandbox/unkernel.js";
-import { resolveModel } from "../models/table.js";
+import { resolveModel, withCtx, ctxWarnings } from "../models/table.js";
 import { TOOLS, execTool } from "./tools.js";
 import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
 import { coachHint } from "./coach.js";
@@ -70,11 +70,12 @@ const WRITES = /(^|[^0-9&])>|\b(tee|mv|cp|rm|touch|mkdir|ln|chmod|truncate|pip|a
 export class Session {
   static async create(opts = {}) {
     const s = new Session(opts);
-    s.worker = resolveModel(opts.model || "lfm3");
+    s.worker = s.#sized(resolveModel(opts.model || "lfm3"));
     s.coachModel = opts.coach ? resolveModel(opts.coach) : null;
     s.box = await openSandbox({ files: opts.restore ? {} : opts.files || {}, folder: opts.folder || null, mounts: opts.mounts || [], commands: s.#wrapCommands({ ...s.#builtins(), ...(opts.commands || {}) }) });
     if (opts.restore) await s.#restore(opts.restore);   // resuming: the transcript, the harness state and /work as they were
     s.#emit({ type: "ready", model: s.worker.name, coach: s.coachModel?.name || null, openMs: Math.round(s.box.openMs) });
+    s.#ctxNotes();
     return s;
   }
 
@@ -510,11 +511,36 @@ export class Session {
     };
   }
 
-  /** Switch the worker model (idle only); the conversation carries over. */
+  /** Switch the worker model (idle only); the conversation carries over (and a --ctx / /ctx size with it). */
   setWorker(name) {
     if (this.state.busy) throw new Error("busy: wait for the turn to end");
-    this.worker = resolveModel(name);
+    this.worker = this.#sized(resolveModel(name));
     this.#emit({ type: "status", note: `worker is now ${this.worker.name} (the conversation and files carry over)`, model: this.worker.name, step: this.state.step });
+    this.#ctxNotes();
     return this.worker.name;
+  }
+
+  // the context size: opts.ctx (--ctx, /ctx) is this session's soft cap for whichever worker; else the model's own
+  // (with config.json overrides, see table.js)
+  #sized(w) { return this.opts.ctx ? { ...w, spec: withCtx(w.spec, this.opts.ctx) } : w; }
+  #ctxNotes() {
+    if (!this.worker.spec.ctxSet) return [];
+    const warn = ctxWarnings(this.worker.name, this.worker.spec);
+    for (const n of warn) this.#emit({ type: "status", note: `ctx: ${n}`, model: this.worker.name, step: this.state.step });
+    return warn;
+  }
+  /** Context size now: {model, window, soft, prompt (the last call's prompt tokens), set, warnings}. */
+  ctxInfo() {
+    const s = this.worker.spec;
+    return { model: this.worker.name, window: s.window, soft: s.soft, prompt: this.state.lastPrompt, set: !!s.ctxSet, warnings: s.ctxSet ? ctxWarnings(this.worker.name, s) : [] };
+  }
+  /** /ctx <n>: the soft cap for the rest of the session (the window grows to match if needed). */
+  setCtx(n) {
+    if (this.state.busy) throw new Error("busy: wait for the turn to end");
+    this.opts.ctx = n;
+    this.worker = { ...this.worker, spec: withCtx(this.worker.spec, n) };
+    this.#emit({ type: "status", note: `ctx: soft cap ${Math.round(n / 1000)}K, window ${Math.round(this.worker.spec.window / 1000)}K for ${this.worker.name}`, model: this.worker.name, step: this.state.step });
+    this.#ctxNotes();
+    return this.ctxInfo();
   }
 }

@@ -48,11 +48,15 @@ async function cli() {
         status: { type: "boolean" },
         warm: { type: "string" },
         cap: { type: "string" },
+        ctx: { type: "string" },
       },
     });
     if (values.help) { console.log(HELP); process.exit(0); }
     const maxSteps = values["max-steps"] ? Number(values["max-steps"]) : 40;
     if (!Number.isInteger(maxSteps) || maxSteps < 1) throw usage("--max-steps wants a positive whole number");
+    const { parseCtx } = await import("../src/models/table.js");
+    const ctx = values.ctx === undefined ? null : parseCtx(values.ctx);
+    if (values.ctx !== undefined && !ctx) throw usage("--ctx wants a token count: 400k, 1m, 131072 (1000 or more)");
     o = {
       plain: !!values.plain, modelGiven: !!values.model, noMount: !!values["no-mount"],
       cont: !!values.continue, resume: !!values.resume, list: !!values.list, pickOnly: !!values.pick,
@@ -61,7 +65,7 @@ async function cli() {
       model: values.model || process.env.AITS_MODEL || "lfm3",
       coach: values.coach ?? process.env.AITS_COACH,
       inputs: values.in || [],
-      out: values.out, check: values.check, maxSteps, json: !!values.json, log: values.log,
+      out: values.out, check: values.check, maxSteps, ctx, json: !!values.json, log: values.log,
       verbose: !!values.verbose, quiet: !!values.quiet, yes: !!values.yes,
     };
   } catch (e) {
@@ -109,7 +113,7 @@ async function cli() {
     const refused = planRefusal(o.model, coach);
     if (refused) { console.error(`aits: ${refused}`); process.exit(2); }
     const { conn } = await ensureDaemon();
-    const info = await conn.request("bg", { task: o.task + inputNote(files), params: { model: o.model, coach, check: o.check, folder, anchor: process.cwd(), maxSteps: o.maxSteps,
+    const info = await conn.request("bg", { task: o.task + inputNote(files), params: { model: o.model, coach, check: o.check, folder, anchor: process.cwd(), maxSteps: o.maxSteps, ctx: o.ctx,
       files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, Buffer.from(v).toString("base64")])) } });
     console.log(`started ${info.id} in the background${folder ? ` on ${folder}` : ""}; a toast says when it's done · aits --resume ${info.id} to watch or apply`);
     conn.end(); process.exit(0);

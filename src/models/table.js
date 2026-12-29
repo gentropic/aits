@@ -56,6 +56,8 @@ export const CHATGPT_WINDOWS = {
   "gpt-6-astra": 272_000, "gpt-6-sol": 272_000, "gpt-6-luna": 272_000,
   "gpt-5.6-sol": 272_000, "gpt-5.6-terra": 272_000, "gpt-5.6-luna": 272_000, "gpt-5.5": 272_000,
 };
+// ...and the most each one takes (max_context_window): the line above which a bigger window is a guess
+export const CHATGPT_MAX = Object.fromEntries(Object.keys(CHATGPT_WINDOWS).map((k) => [k, k === "gpt-5.5" ? 272_000 : 872_000]));
 export const chatgptWindow = (slug, list = cachedModels()) => list.find((m) => m.slug === slug)?.context_window || CHATGPT_WINDOWS[slug] || 272_000;
 
 function chatgptSpec(name) {
@@ -65,13 +67,43 @@ function chatgptSpec(name) {
                                             : "chatgpt:<id> wants a model id (aits login chatgpt lists them)");
   // soft = half the window: masking keeps calls fast; plan usage isn't priced per token, so no lower cost cap
   const window = chatgptWindow(slug, list);
-  return { provider: "chatgpt", model: slug, window, soft: Math.floor(window / 2), price: { in: 0, out: 0 }, plan: true };
+  return { provider: "chatgpt", model: slug, window, soft: Math.floor(window / 2), price: { in: 0, out: 0 }, plan: true,
+           ...(CHATGPT_MAX[slug] ? { max: CHATGPT_MAX[slug] } : {}) };
+}
+
+// ---------------------------------------------------------------- context size: --ctx, /ctx, config.json "models"
+/** "400k", "1m", "1.5M", "131072" -> tokens (null if it isn't one). */
+export function parseCtx(s) {
+  const m = String(s ?? "").trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*([km]?)$/);
+  if (!m) return null;
+  const n = Math.round(+m[1] * (m[2] === "m" ? 1_000_000 : m[2] === "k" ? 1000 : 1));
+  return n >= 1000 ? n : null;
+}
+/** A spec with soft set to n (and the window raised to n if it was smaller). Marks it as overridden. */
+export const withCtx = (spec, soft) => ({ ...spec, soft, window: Math.max(spec.window, soft), ctxSet: true });
+/** config.json {"models": {"<name>": {"window": n, "soft": n}}}: persistent per-model overrides. */
+function configured(name, spec) {
+  const o = readConfig().models?.[name];
+  if (!o || typeof o !== "object") return spec;
+  const window = +o.window > 0 ? +o.window : spec.window, soft = +o.soft > 0 ? +o.soft : Math.min(spec.soft, window);
+  return { ...spec, window: Math.max(window, soft), soft, ctxSet: true };
+}
+/** Warnings (never refusals) for a context size: past the model's known maximum, past a price step, lfm3's -c. */
+export function ctxWarnings(name, spec) {
+  const w = [];
+  const max = spec.max ?? (spec.provider === "anthropic" ? 1_000_000 : null);
+  if (max && spec.window > max) w.push(`${name}'s known maximum is ${max.toLocaleString("en")} tokens; a bigger window is a guess the API may refuse`);
+  if (spec.provider === "local" && /^lfm3/.test(spec.model || "")) w.push(`the window must match FastFlowLM's -c (flm serve ${spec.model} -c ${spec.window})`);
+  const p = spec.price;
+  if (p?.longAt && spec.soft > p.longAt) w.push(`${name} costs ${p.longIn / p.in}x per request once the prompt passes ${Math.round(p.longAt / 1000)}K tokens; this soft cap lets it get there`);
+  return w;
 }
 
 /** Resolve a model name to { name, spec, chat(messages, tools, {signal, maxTokens}) }. */
 export function resolveModel(name) {
   let spec = MODELS[name];
   if (!spec && isPlanName(name)) spec = chatgptSpec(name);
+  if (spec) spec = configured(name, spec);
   if (!spec && name.startsWith("openrouter:")) spec = { provider: "openrouter", model: name.slice(11), endpoint: () => OR, window: 128_000, soft: 64_000 };
   if (!spec && name.startsWith("openai:")) { const [url, id] = name.slice(7).split("#"); spec = { provider: "openai", model: id, endpoint: () => url, window: 128_000, soft: 64_000 }; }
   if (!spec) throw new Error(`unknown model "${name}" (known: ${Object.keys(MODELS).join(", ")}, gpt, or chatgpt:<id>, openrouter:<id>, openai:<url>#<id>)`);

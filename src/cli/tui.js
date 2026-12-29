@@ -5,7 +5,7 @@
 //   when it waits:   type the next message (empty line or Ctrl-D/Ctrl-C quits)
 import readline from "node:readline";
 import { Input } from "./input.js";
-import { MODELS, defaultCoach, isPlanName } from "../models/table.js";
+import { MODELS, defaultCoach, isPlanName, parseCtx } from "../models/table.js";
 import { USAGE_URL, cachedModels } from "../models/chatgpt-auth.js";
 import { openMenu } from "./modelmenu.js";
 import { decodePNG, fit, toKitty, toSixel, toHalfBlocks } from "./image.js";
@@ -133,7 +133,7 @@ async function probeTerminal() {
 
 const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (write changes to disk, after asking) · /undo (take back the last turn)
           /memory (what aits remembers about this project; the coach updates it when you quit)
-          /model (a menu) or /model <name> (switch the worker mid-session) · /save-task [name] (this session as a ladder task)
+          /model (a menu) or /model <name> (switch the worker mid-session) · /ctx [n] (context size) · /save-task [name] (this session as a ladder task)
           !cmd (run a command in the sandbox; the agent sees it, /undo takes it back) · /sh (a shell in the sandbox)
           /forward (/fw) [port | off [port]] (open a server running in the sandbox on this machine's 127.0.0.1)
           /allow (the approvals kept for every session; /allow rm <command:key> takes one back) · /skills (what the agent can read up on)
@@ -322,7 +322,7 @@ export async function runTUI(o) {
   const keysOff = () => input.busy(null);
   // the next message (with history), when the agent waits; null = quit
   // Tab: commands, then their arguments (model names; ports something listens on in the sandbox)
-  const COMMANDS = ["/allow", "/allow rm", "/apply", "/skills", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
+  const COMMANDS = ["/allow", "/allow rm", "/apply", "/skills", "/ctx", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
   const fw = { ports: [], announced: new Set() };   // what listens in the kept machine (as of the last turn); ports already offered
   let custom = [];   // slash commands of your own (commands.js), loaded once the runner is up
   const complete = (text) => {
@@ -424,7 +424,7 @@ export async function runTUI(o) {
 
   try {
     ({ runner, info } = await o.openRunner({ resume: resumed, model: o.model, coach, check: o.check, folder, anchor: here, files: o.files,
-                                             maxSteps: o.maxSteps, log: o.log, interactive: true, log2: (m) => screen.print(dim(m)) }, onEvent));
+                                             maxSteps: o.maxSteps, ctx: o.ctx, log: o.log, interactive: true, log2: (m) => screen.print(dim(m)) }, onEvent));
   } catch (e) { screen.hide(); out.write(red(`aits: ${e.message}\n`)); clearInterval(tick); process.exit(2); }
   if (info.where === "daemon") screen.print(dim(`  running in aitsd${info.attached ? " (attached to a live session)" : ""}`));
   try { custom = await runner.commands(); } catch { }
@@ -507,6 +507,22 @@ export async function runTUI(o) {
         if (!name) screen.print(dim(`  worker stays ${st.model}`));
       }
       if (name) { try { st.model = await runner.setModel(name); } catch (e) { screen.print(red(`  ${e.message}`)); } }   // the session announces it
+      msg = null; continue;
+    }
+    if (/^\/ctx\b/i.test(msg)) {   // the context size: bare shows it, /ctx <n> sets this session's soft cap
+      const arg = msg.split(/\s+/)[1];
+      const K = (n) => `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`;
+      try {
+        if (!arg) {
+          const c = await runner.ctxInfo();
+          screen.print(dim(`  ctx: ${K(c.prompt)} used of a ${K(c.soft)} soft cap (masking starts there) · window ${K(c.window)} · ${c.model}${c.set ? " (set by --ctx, /ctx or config.json)" : ""}`));
+          screen.print(dim(`  /ctx <n> sets the soft cap for this session (400k, 1m, 131072); "models" in ~/.config/aits/config.json sets it for good`));
+        } else {
+          const n = parseCtx(arg);
+          if (!n) screen.print(red("  /ctx wants a token count: 400k, 1m, 131072 (1000 or more)"));
+          else { const c = await runner.setCtx(n); st.soft = c.soft; st.window = c.window; }   // the session announces it, with any warnings
+        }
+      } catch (e) { screen.print(red(`  ${e.message}`)); }
       msg = null; continue;
     }
     if (/^\/save-task\b/i.test(msg)) {

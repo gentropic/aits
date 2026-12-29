@@ -114,6 +114,12 @@ The cap counts every paid call (Haiku, Sonnet, paid OpenRouter models) across al
 asks once when the day's spend passes it; background, plain and MCP runs stop there. Local and free models are never
 counted. Settings: `~/.config/aits/config.json`; ledger: `~/.local/share/aits/spend/`.
 
+**Context size.** Each model has a window and a soft cap, where masking of old outputs starts (DESIGN.md §5).
+`aits --ctx 400k` (or `/ctx 400k` in the TUI) sets the soft cap for the session and raises the window to match if needed;
+bare `/ctx` shows what's used. For good, per model: `"models": {"chatgpt:gpt-6.2-sol": {"window": 872000, "soft":
+400000}, "haiku": {"soft": 60000}}` in config.json. aits warns but doesn't refuse past a model's known maximum, when lfm3's
+window no longer matches FastFlowLM's `-c`, and when Haiku's soft cap passes 100K (above that its price is 5x per request).
+
 **ChatGPT plan.** `aits login chatgpt` signs in with ChatGPT in the browser (OpenAI's
 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) for open-source, locally hosted
 apps: you name and allow aits on OpenAI's page) and lists the models your account offers; then `aits -m chatgpt:<id>`,

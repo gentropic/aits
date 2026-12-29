@@ -53,7 +53,11 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
   |---|---|---|---|
   | lfm3 1.7B on the NPU (FastFlowLM) | 128K (`flm serve -c 131072`; the model itself does 262K) | none hard; turns slow past ~30K | measured 2026-12-16: needle found at 8K/31K/62K/123K; ~13 s per turn at 8K, ~67 s at 62K even with the prefix cache |
   | Claude Haiku 5.5 | 1M | **~90K** | $0.10 / $0.50 per MTok up to 100K prompt tokens, $0.50 / $2.50 above (5x, whole request); its tokenizer counts ~30% more tokens for the same text |
+  | ChatGPT plan models | the account's list, else Codex's bundled metadata (272K or 500K), else 272K | half the window | plan usage isn't priced per token |
   | others | from the endpoint | per model | |
+- **Changeable**: `--ctx 400k` / `/ctx 400k` sets the session's soft cap (the window grows to match if needed); `"models":
+  {"<name>": {"window": n, "soft": n}}` in config.json sets it per model for good. aits warns, never refuses: past a
+  model's known maximum, for lfm3 (the window must match FastFlowLM's `-c`), and for Haiku past its 100K price step.
 - **Append-only view**, so every provider's prompt cache keeps working: nothing already sent changes later.
 - **Mask old tool outputs** in one go when the context passes 70% of the soft budget, all but the last 2
   (`[output of step 4 masked: 312 lines, exit 0; full text in /work/.out/4]`), and they stay masked. Everything stays on disk.
