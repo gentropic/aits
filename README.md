@@ -69,6 +69,10 @@ libraries imported. Things models habitually do just work:
 - **curl and wget reach the internet** through aits' `fetch`; each new site asks you: y / n / a (always, this
   session) / p (permanently: kept in `~/.config/aits/config.json` "allow", patterns like `*.github.com` allowed;
   `/allow` lists them, `/allow rm fetch:site` takes one back). Plain runs refuse unless `--yes` or allowed permanently.
+- **`look plot.png`** (or `view`, `--crop x,y,w,h`) shows an image to the model itself, if it can see (Claude models,
+  ChatGPT models whose list says so): scaled in the sandbox and attached to that command's result. Images you see in the
+  TUI aren't sent on their own; the model looks when it wants to. A model that can't see gets a hint to inspect the
+  image in code. `"images": "off"` in config.json turns it off for every model.
 - **`websearch "query"`** searches the web from the sandbox (numbered title, URL and snippet; `--json`, `-n N`,
   `--first`; in Python `import websearch; websearch.search("q", n=5)`). Results only, so no approval; reading a page
   is still `curl`/`fetch`, which asks. The host does the search: with a ChatGPT-plan worker it asks the plan's own web

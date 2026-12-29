@@ -20,9 +20,9 @@ export const MODELS = {
   lfm3: { provider: "local", model: "lfm3:1.7b", endpoint: () => process.env.AITS_FLM_URL || "http://127.0.0.1:52625/v1/chat/completions",
           window: 131_072, soft: 30_000, maxTokens: 2048, body: { reasoning_effort: "none", think: false }, price: { in: 0, out: 0 } },
   "lfm3-or": { provider: "openrouter", model: "liquid/lfm-3-1.7b:free", endpoint: () => OR, window: 131_072, soft: 30_000, maxTokens: 2048, price: { in: 0, out: 0 } },
-  haiku: { provider: "anthropic", model: "claude-haiku-5-5", window: 1_000_000, soft: 90_000,
+  haiku: { provider: "anthropic", model: "claude-haiku-5-5", window: 1_000_000, soft: 90_000, vision: true,
            price: { in: 0.10, out: 0.50, read: 0.01, write: 0.125, longIn: 0.50, longOut: 2.50, longAt: 100_000 } },
-  sonnet: { provider: "anthropic", model: "claude-sonnet-5-5", window: 1_000_000, soft: 200_000, price: { in: 2, out: 10, read: 0.10, write: 2.50 } },
+  sonnet: { provider: "anthropic", model: "claude-sonnet-5-5", window: 1_000_000, soft: 200_000, vision: true, price: { in: 2, out: 10, read: 0.10, write: 2.50 } },
   qwen4: { provider: "openrouter", model: "qwen/qwen4-35b-a3b", endpoint: () => OR, window: 262_144, soft: 100_000, price: { in: 0.024, out: 0.144 } },
 };
 
@@ -33,6 +33,13 @@ export function keyFor(provider) {
   const f = join(process.env.AITS_CONFIG || join(homedir(), ".config", "aits"), "keys", `${provider}.key`);
   return existsSync(f) ? readFileSync(f, "utf8").trim() : null;
 }
+
+// Images for the model (the sandbox's `look`): who can see, and how big an image each provider takes. Anthropic
+// scales anything over 1568 px on the long side or ~1.15 MP; OpenAI's "high" detail fits 2048 px and 2,500 32-px
+// patches (~2.56 MP). Only the Anthropic and Responses adapters send images; "vision" in config.json can switch a
+// model off (or on, for those two providers).
+export const IMAGE_LIMITS = { anthropic: { max: 1568, area: 1_150_000 }, chatgpt: { max: 2048, area: 2_560_000 } };
+export const imageLimit = (spec) => (spec?.vision && IMAGE_LIMITS[spec.provider]) || null;
 
 export const isPlanName = (name) => name === "gpt" || /^chatgpt:/.test(name || "");
 export const providerOf = (name) => MODELS[name]?.provider || (isPlanName(name) ? "chatgpt" : String(name || "").split(":")[0]);
@@ -72,6 +79,7 @@ function chatgptSpec(name) {
   // reasoning effort: the levels the list offers for this model ({effort, description}) and its default
   const efforts = (info.supported_reasoning_levels || []).filter((l) => l?.effort).map((l) => ({ effort: String(l.effort), description: l.description || "" }));
   return { provider: "chatgpt", model: slug, window, soft: Math.floor(window / 2), price: { in: 0, out: 0 }, plan: true, ...(max ? { max } : {}),
+           vision: (info.input_modalities || []).includes("image"),
            ...(efforts.length ? { efforts, effort: info.default_reasoning_level || null, defaultEffort: info.default_reasoning_level || null } : {}) };
 }
 
@@ -94,6 +102,7 @@ function configured(name, spec) {
     const window = +o.window > 0 ? +o.window : spec.window, soft = +o.soft > 0 ? +o.soft : Math.min(spec.soft, window);
     out = { ...out, window: Math.max(window, soft), soft, ctxSet: true };
   }
+  if (typeof o.vision === "boolean") out = { ...out, vision: o.vision };
   // "effort": used if the model offers that level (the session says so when it doesn't)
   if (typeof o.effort === "string" && out.efforts?.some((e) => e.effort === o.effort)) out = { ...out, effort: o.effort };
   return out;

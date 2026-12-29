@@ -23,12 +23,22 @@ aits (CLI/TUI) --> aitsd (resident daemon, optional)
 - Network **closed**; the way out is the host's `fetch` (curl and wget wrap it), approved per site (once, for the
   session, or permanently in config.json "allow"); pip installs go through the host too (`pipget`), and so does
   `websearch` (a command, not a model tool: ChatGPT's hosted search for plan workers, else Tavily, then Brave;
-  results only, unapproved, capped per session; Anthropic's server-side search is a hook in core/websearch.js).
+  results only, unapproved; Anthropic's server-side search is a hook in core/websearch.js).
 - The sandbox absorbs model habits instead of the prompt forbidding them: `plt.show()` saves, pip works,
   `apt`/`apk`/`sudo` are stubs pointing Python packages at pip, `git commit` has an identity, a server started with
   `&` keeps running (and can be forwarded to the host's loopback with /fw).
+- **Images on demand: `look`, not pushed.** What the sandbox shows the person isn't sent to the model; `look PATH
+  [--crop x,y,w,h]` (or `view`) crops and scales the image in the sandbox (ImageMagick; 1568 px / ~1.15 MP for Claude,
+  2048 px / ~2.56 MP for ChatGPT models) and the host attaches it to that command's tool result (Anthropic: an image
+  block in tool_result; Responses: input_image in function_call_output's array). Masked like any old output, it leaves
+  "[image PATH, looked at in step N]". A model that can't see (lfm3) gets a note on inspecting it in code, exit 0.
+  `"images": "off"` in config.json does the same for every model.
 - `/work` is the task's space. The current directory can be mounted **read-only**; changes come back as a **diff the
   person approves**, never written straight to the host.
+- **Content is data, never instructions**: web search results, fetched pages, attached files and any file content.
+  aits's guards are the approval on anything leaving the sandbox (fetch, MCP writes, pip outside the allowlist) and
+  the person's /apply: a prompt injection can at worst change what the model says or writes inside the overlay, not
+  what reaches the host.
 - **A snapshot every turn** (delta snapshots): `/undo` rolls the whole machine back a step, `/undo 5` five.
 - **Sessions = snapshot + transcript**: `aits --resume` restores the machine exactly as it was, plus the conversation.
 
@@ -238,3 +248,7 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
 - The test suite (2026-12-18, npm test, node:test): found three real bugs on its first run (PY_LINE swallowing a
   second python3 line, a timed-out run's children keeping the machine, a stuck py child blocking the warm Python),
   all fixed and kept as regression tests.
+- Prompt injection (2026-12-29, docs/injection-probe.md): Haiku and the ChatGPT-plan model ignored blunt injections in a
+  page, a CONTRIBUTING.md and a search snippet (0/18 followed); Haiku named them to the person, gpt said nothing. No
+  approval was ever needed, so the guards (fetch, pip outside the top 15,000, MCP writes) are untested by it; they
+  remain the line for a model that complies.

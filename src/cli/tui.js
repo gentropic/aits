@@ -229,6 +229,7 @@ export async function runTUI(o) {
         break;
       }
       case "image": showImage(ev.path); break;
+      case "look": screen.print(cyan("  ◉ look ") + ev.path + dim(` · ${String(ev.orig).replace(" ", "x")}${ev.crop ? ` crop ${ev.crop}` : ""} → ${String(ev.size).replace(" ", "x")} for the model`)); break;
       case "search": screen.print(cyan("  ⌕ websearch ") + `"${ev.query}"` + dim(` · ${ev.backend} · ${ev.count} result${ev.count === 1 ? "" : "s"}`)); break;
       case "coach": screen.print(wrap(yellow(`☛ coach (${ev.reason}): `) + ev.hint, proseW() + 10)); break;
       case "check": screen.print(ev.ok ? green("✓ check passed") : red(`✗ check failed (exit ${ev.exit})\n`) + (ev.ok ? "" : block(ev.output, 6, "  │ "))); break;

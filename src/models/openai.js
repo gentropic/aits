@@ -60,5 +60,5 @@ export async function chatOpenAI({ endpoint, key, model, messages, tools, maxTok
   }
 }
 
-// our own bookkeeping fields (reasoning, _raw, _rs) never go back to an OpenAI-style endpoint
-const strip = ({ reasoning, _raw, _rs, ...m }) => m;
+// our own bookkeeping fields (reasoning, _raw, _rs, _images) never go back to an OpenAI-style endpoint
+export const strip = ({ reasoning, _raw, _rs, _images, ...m }) => m;

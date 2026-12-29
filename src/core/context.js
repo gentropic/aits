@@ -19,10 +19,18 @@ export function view(transcript, { maskBefore = 0 } = {}) {
       content = `[output of step ${m._step} masked: ${lines} lines, exit ${m._exit}${m._spill ? `; full text in ${m._spill}` : ""}]`;
     }
     if (m._ledger) content = `${content}\n\n---\n${m._ledger}`;
-    const { _step, _full, _exit, _spill, _ledger, _bang, ...rest } = m;
+    const { _step, _full, _exit, _spill, _ledger, _bang, _images, ...rest } = m;
+    // images from `look`: sent while the output is; masked with it, they leave a line saying what was there
+    if (_images?.length) {
+      if (m.role === "tool" && i < maskBefore) content = `${content}\n${_images.map((im) => `[image ${im.path}, looked at in step ${im.step}]`).join("\n")}`;
+      else return { ...rest, content, _images: _images.filter((im) => im.data) };
+    }
     return { ...rest, content };
   });
 }
+
+/** A rough token count for images (`look`): ~w*h/750 (Anthropic's rule; OpenAI's 32-px patches come out close). */
+export const imageTokens = (images) => (images || []).reduce((n, im) => n + Math.ceil(((im.w || 1000) * (im.h || 1000)) / 750), 0);
 
 /** Where masking should start now (only ever moves forward). keep = tool outputs left unmasked once it kicks in.
  *  minFree: move only if it frees at least that share of the soft budget (~4 chars a token). Any change to what was
@@ -39,7 +47,7 @@ export function nextMaskBefore(transcript, { soft, lastPrompt, current = 0, keep
   let freed = 0;
   for (let i = current; i < next; i++) {
     const m = transcript[i];
-    if (m.role === "tool" && m._step) freed += Math.max(0, String(m.content ?? "").length - 100) / 4;
+    if (m.role === "tool" && m._step) freed += Math.max(0, String(m.content ?? "").length - 100) / 4 + imageTokens(m._images);
   }
   return freed >= minFree * soft ? next : current;
 }

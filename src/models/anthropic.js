@@ -8,13 +8,15 @@ let client;
 const getClient = (apiKey) => (client ??= new Anthropic({ apiKey, maxRetries: 6 }));
 
 const toolsOf = (tools) => (tools || []).map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters }));
-function convert(messages) {
+export function convert(messages) {   // exported for the tests
   const sys = messages[0]?.role === "system" ? messages[0].content : undefined;
   const out = [];
   const pushUser = (blocks) => { const last = out.at(-1); if (last?.role === "user") last.content.push(...blocks); else out.push({ role: "user", content: blocks }); };
   for (const m of messages.slice(sys === undefined ? 0 : 1)) {
     if (m.role === "user") pushUser([{ type: "text", text: m.content || "(empty)" }]);
-    else if (m.role === "tool") pushUser([{ type: "tool_result", tool_use_id: m.tool_call_id, content: m.content || "(no output)" }]);
+    else if (m.role === "tool") pushUser([{ type: "tool_result", tool_use_id: m.tool_call_id, content: m._images?.length   // `look` images: in the result
+      ? [{ type: "text", text: m.content || "(no output)" }, ...m._images.map((im) => ({ type: "image", source: { type: "base64", media_type: im.mime, data: im.data } }))]
+      : m.content || "(no output)" }]);
     else if (m.role === "assistant") {
       if (m._raw) out.push({ role: "assistant", content: m._raw });
       else out.push({ role: "assistant", content: [...(m.content ? [{ type: "text", text: m.content }] : []),

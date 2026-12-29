@@ -8,7 +8,8 @@
 //          |"idle"|"done"|"interrupted"|"error", ...}. No terminal, no I/O of its own: front ends render events.
 import { appendFileSync } from "node:fs";
 import { open as openSandbox } from "../sandbox/unkernel.js";
-import { resolveModel, withCtx, ctxWarnings } from "../models/table.js";
+import { resolveModel, withCtx, ctxWarnings, imageLimit } from "../models/table.js";
+import { readConfig } from "./ledger.js";
 import { search as webSearch, parseArgs as searchArgs, format as formatResults, HELP as SEARCH_HELP } from "./websearch.js";
 import { TOOLS, execTool } from "./tools.js";
 import { view, ledgerText, nextMaskBefore, LEDGER_EVERY } from "./context.js";
@@ -242,6 +243,7 @@ export class Session {
           const stuck = name === "run" ? this.#stuck(args) : null;
           if (stuck) res = { text: stuck, exit: null };
           else {
+            this.looked = [];   // only what this step looks at rides on its result (a !cmd's look goes nowhere)
             try { res = await execTool(this.box, name, args, { onOutput: (text) => this.#emit({ type: "step.output", step, text }) }); }
             catch (e) { res = { text: `error: ${e.message || e}`, exit: 1 }; }
           }
@@ -284,11 +286,16 @@ export class Session {
         this.state.ledger = l; this.state.ledgerStep = this.state.step;
       }
     }
+    // a masked look image is never sent again: drop its bytes (checkpoints stay small), keep what it was
+    for (let i = 0; i < this.state.maskBefore; i++) { const m = this.transcript[i]; if (m._images?.some((im) => im.data)) m._images = m._images.map(({ data, ...im }) => im); }
     return view(this.transcript, { maskBefore: this.state.maskBefore });
   }
 
   #toolResult(tc, res, step) {
-    this.transcript.push({ role: "tool", tool_call_id: tc.id, content: res.text, _step: step, _full: res.full, _exit: res.exit, _spill: res.spill });
+    // images `look` attached during this step ride on its result (at most 4; the adapters that can send them do)
+    const images = this.looked?.splice(0, 4);
+    this.transcript.push({ role: "tool", tool_call_id: tc.id, content: res.text, _step: step, _full: res.full, _exit: res.exit, _spill: res.spill,
+                           ...(images?.length ? { _images: images.map((im) => ({ ...im, step })) } : {}) });
   }
 
   async #done(tc, args) {
@@ -478,6 +485,28 @@ export class Session {
           if (r.refused.length) return fail(`not installed: ${r.refused.join(", ")} (refused, or nobody could approve it in this run)`, 3);
           return { exitCode: 0, ...(await out(call, r.wheels.join("\n") + (r.wheels.length ? "\n" : ""))) };
         } catch (e) { return fail(String(e.message || e).split("\n").slice(0, 6).join("\n")); }
+      },
+      // aits-look (the sandbox's `look`, look.sh): --ask PATH prints "maxSide maxArea" for a model that can see, else a
+      // note on inspecting the image in code (exit 3); --attach FILE PATH "W H" "W H" [CROP] queues the scaled image for
+      // this step's result. Images go to the model only this way, on request; never pushed.
+      "aits-look": async (call) => {
+        const [mode, a1, a2, orig, sent, crop] = call.args;
+        const lim = readConfig().images === "off" ? null : imageLimit(this.worker.spec);
+        if (mode === "--ask") {
+          if (lim) return out(call, `${lim.max} ${lim.area}\n`);
+          const why = readConfig().images === "off" ? "images are off in this aits (\"images\": \"off\" in config.json)" : `this model (${this.worker.name}) can't view images`;
+          const p = a1 || "IMAGE";
+          return { exitCode: 3, ...(await out(call, `look: ${why}; inspect it in code instead, e.g.\n  python3 -c "from PIL import Image; im = Image.open('${p}'); print(im.size, im.mode, im.getcolors(16) or im.getextrema())"\n  magick identify -verbose '${p}' | head -40\n`)) };
+        }
+        if (mode !== "--attach" || !a1 || !a2) return { exitCode: 2, ...(await say(call, "aits-look: run look PATH instead\n")) };
+        if (!lim) return { exitCode: 3, ...(await say(call, "look: this model can't view images\n")) };
+        let data;
+        try { data = await this.box.readBytes(a1); } catch (e) { return { exitCode: 1, ...(await say(call, `look: ${e.message}\n`)) }; }
+        const mime = /\.jpe?g$/i.test(a1) ? "image/jpeg" : "image/png";
+        const [w, h] = String(sent || "").split(" ").map(Number);
+        (this.looked ??= []).push({ path: a2, mime, data: data.toString("base64"), w, h, orig, crop: crop || null });
+        this.#emit({ type: "look", path: a2, size: sent, orig, crop: crop || null, step: this.state.step });
+        return out(call, `[${a2} (${orig.replace(" ", "x")}${crop ? `, cropped to ${crop}` : ""}) is attached to this result, sent at ${String(sent).replace(" ", "x")}]\n`);
       },
       // websearch [-n N] [--json] [--first] QUERY (core/websearch.js): results only, no approval (fetching a page still
       // asks); each search is an event the front ends show ("search")

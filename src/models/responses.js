@@ -21,7 +21,10 @@ export function toInput(messages) {
   messages.forEach((m, i) => {
     if (m.role === "system") { if (i === 0) instructions = m.content; else input.push(text("developer", m.content || "")); }
     else if (m.role === "user") input.push(text("user", m.content || "(empty)"));
-    else if (m.role === "tool") input.push({ type: "function_call_output", call_id: m.tool_call_id, output: m.content || "(no output)" });
+    // `look` images go in the function's output itself (an array of input_text / input_image instead of a string)
+    else if (m.role === "tool") input.push({ type: "function_call_output", call_id: m.tool_call_id, output: m._images?.length
+      ? [{ type: "input_text", text: m.content || "(no output)" }, ...m._images.map((im) => ({ type: "input_image", image_url: `data:${im.mime};base64,${im.data}`, detail: "high" }))]
+      : m.content || "(no output)" });
     else if (m.role === "assistant") {
       for (const r of m._rs || []) input.push(r);
       if (m.content) input.push(text("assistant", m.content));

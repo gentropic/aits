@@ -252,7 +252,7 @@ export async function fetchModels(token) {
   return list;
 }
 // what aits reads from each model's raw entry (the rest stays in the file for reference)
-const KEEP = ["context_window", "max_context_window", "default_reasoning_level", "supported_reasoning_levels"];
+const KEEP = ["context_window", "max_context_window", "default_reasoning_level", "supported_reasoning_levels", "input_modalities"];
 /** The saved list, each entry with the fields aits uses from its raw /v1/models entry (lists saved before raw lack them). */
 export function cachedModels() {
   try {
