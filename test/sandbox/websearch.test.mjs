@@ -28,7 +28,6 @@ before(async () => {
   W.http.tavilyUrl = `http://127.0.0.1:${server.address().port}/search`;
   mkdirSync(join(configDir(), "keys"), { recursive: true });
   writeFileSync(join(configDir(), "keys", "tavily.key"), "tvly-fake");
-  writeConfig({ websearch: { maxPerSession: 4 } });
   // interactive: false = nobody to approve anything: websearch must still work
   r = await Runner.create({ model: "lfm3", coach: null, ephemeral: true, bare: true, interactive: false, anchor: mkdtempSync(join(tmpdir(), "aits-ws-")) }, { on: (ev) => events.push(ev) });
 }, { timeout: 600_000 });
@@ -53,10 +52,8 @@ test("Python: import websearch", T, async () => {
   assert.match(x.full, /\['https:\/\/r\.example\/1', 'https:\/\/r\.example\/2'\]/);
 });
 
-test("bare: help; past the cap: a message and exit 1", T, async () => {
+test("bare: help; no limit however many searches", T, async () => {
   let x = await sh("websearch");
   assert.match(x.full, /usage: websearch/);
-  x = await sh("websearch one more");
-  assert.equal(x.exitCode, 1);
-  assert.match(x.full, /per-session search cap \(4\)/);
+  for (let i = 0; i < 3; i++) { x = await sh("websearch one more"); assert.equal(x.exitCode, 0, x.full); }
 });

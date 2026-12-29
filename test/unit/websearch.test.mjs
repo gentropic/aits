@@ -1,5 +1,5 @@
 // websearch's host side (src/core/websearch.js): Tavily and Brave against fake local HTTP servers, the ChatGPT backend
-// against a synthetic Responses stream with the documented web_search shapes, the backend order, the per-session cap,
+// against a synthetic Responses stream with the documented web_search shapes, the backend order,
 // the unattended-run rule, and the command's arguments and output. Keys here are fakes in the test config folder.
 import "../helpers.mjs";
 import { test, before, after, beforeEach } from "node:test";
@@ -80,12 +80,9 @@ test("nothing set up: one clear message naming the ways to set one up; keys neve
   await assert.rejects(W.search("q", 8, { worker: "lfm3" }), (e) => /HTTP 429: rate limited/.test(e.message) && !e.message.includes("BSA-secret-123"));
 });
 
-test("the per-session cap", async () => {
+test("no limit: however many searches came before", async () => {
   keys({ tavily: "tvly-fake" }); replies["/tavily"] = TAVILY;
-  await assert.rejects(W.search("q", 8, { worker: "lfm3", count: 30 }), /per-session search cap \(30\)/);
-  writeConfig({ websearch: { maxPerSession: 2 } });
-  await assert.rejects(W.search("q", 8, { worker: "lfm3", count: 2 }), /cap \(2\).*maxPerSession/);
-  assert.equal((await W.search("q", 8, { worker: "lfm3", count: 1 })).backend, "tavily");
+  assert.equal((await W.search("q", 8, { worker: "lfm3", count: 1000 })).backend, "tavily");
 });
 
 // ---------------------------------------------------------------- the ChatGPT backend

@@ -471,13 +471,12 @@ export class Session {
         } catch (e) { return fail(String(e.message || e).split("\n").slice(0, 6).join("\n")); }
       },
       // websearch [-n N] [--json] [--first] QUERY (core/websearch.js): results only, no approval (fetching a page still
-      // asks); a per-session cap; each search is an event the front ends show ("search")
+      // asks); each search is an event the front ends show ("search")
       websearch: async (call) => {
         const a = searchArgs(call.args);
         if (a.help) return { exitCode: call.args.length ? 2 : 0, ...(await out(call, SEARCH_HELP)) };
         try {
-          const r = await webSearch(a.q, a.n, { worker: this.worker.name, unattended: !this.opts.interactive, count: this.state.searches || 0 });
-          this.state.searches = (this.state.searches || 0) + 1;
+          const r = await webSearch(a.q, a.n, { worker: this.worker.name, unattended: !this.opts.interactive });
           this.#emit({ type: "search", query: a.q, backend: r.backend, count: r.results.length, step: this.state.step });
           if (!r.results.length) return { exitCode: 1, ...(await say(call, `websearch: no results (${r.backend})\n`)) };
           if (a.first) return out(call, r.results[0].url + "\n");

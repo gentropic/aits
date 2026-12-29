@@ -1,7 +1,7 @@
 // websearch: the sandbox's web search, fulfilled on the host like fetch (src/core/session.js wires it as a host
 // command; /opt/aits/lib/websearch.py is the Python side). Results: [{title, url, snippet, source}].
 //
-// Backends (config.json "websearch": {"backend": "chatgpt"|"tavily"|"brave", "maxPerSession": 30}):
+// Backends (config.json "websearch": {"backend": "chatgpt"|"tavily"|"brave"}):
 //   chatgpt  a side request on the ChatGPT plan: Responses with the hosted web_search tool (counts against the plan;
 //            unattended runs only with "chatgptBackground": true, as for the worker)
 //   tavily   POST https://api.tavily.com/search, key ~/.config/aits/keys/tavily.key (or TAVILY_API_KEY)
@@ -9,15 +9,15 @@
 //   (Anthropic's server-side web search would be one more entry in BACKENDS; not built)
 // With no "backend": a ChatGPT-plan worker tries chatgpt, then tavily, then brave; any other worker tavily, then brave.
 // Keys are read only at call time and never printed. Searches aren't gated by fetch's per-site approval (fetching a
-// result page still is), but there is a per-session cap: the Brave and Tavily keys may be shared with other programs.
+// result page still is) and aren't limited: the providers enforce their own quotas (an error falls through to the
+// next backend), and a model searching in circles is the loop breaker's job.
 import { keyFor, isPlanName, planRefusal } from "../models/table.js";
 import { readConfig } from "./ledger.js";
 import { signedIn, cachedModels } from "../models/chatgpt-auth.js";
 import { webSearchResponses } from "../models/responses.js";
 
-export const DEFAULT_CAP = 30;
 const clip = (s, n = 300) => { const t = String(s || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
-const settings = () => ({ maxPerSession: DEFAULT_CAP, ...(readConfig().websearch || {}) });
+const settings = () => ({ ...(readConfig().websearch || {}) });
 
 /** HTTP for the key backends (swapped by tests: endpoints too, so they can point at a local fake server). */
 export const http = {
@@ -84,11 +84,9 @@ export function order(worker, cfg = settings()) {
 }
 
 /** Search with the first backend that is set up (and, without an explicit backend, the next one if it fails).
- *  ctx: {worker (model name), unattended, count (searches so far this session)}. Returns {results, backend, tried}. */
+ *  ctx: {worker (model name), unattended}. Returns {results, backend, tried}. */
 export async function search(q, n = 8, ctx = {}) {
   const cfg = settings();
-  const cap = +cfg.maxPerSession > 0 ? +cfg.maxPerSession : DEFAULT_CAP;
-  if ((ctx.count || 0) >= cap) throw new Error(`the per-session search cap (${cap}) is reached; the person can raise it ("websearch": {"maxPerSession": N} in ~/.config/aits/config.json)`);
   const names = order(ctx.worker, cfg), errors = [];
   for (const name of names) {
     const b = BACKENDS[name];
