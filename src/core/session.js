@@ -189,7 +189,7 @@ export class Session {
         if (r.msg.reasoning) this.#emit({ type: "thinking", text: r.msg.reasoning });
         if (r.msg.content) this.#emit({ type: "text", text: r.msg.content });
         this.transcript.push({ role: "assistant", content: r.msg.content || "", ...(r.msg.tool_calls ? { tool_calls: r.msg.tool_calls } : {}),
-                               ...(r.msg._raw ? { _raw: r.msg._raw } : {}), reasoning: r.msg.reasoning || undefined });
+                               ...(r.msg._raw ? { _raw: r.msg._raw } : {}), ...(r.msg._rs ? { _rs: r.msg._rs } : {}), reasoning: r.msg.reasoning || undefined });
         this.#status(r);
         if (!r.msg.tool_calls && /^(length|max_tokens)$/.test(r.finish || "")) {
           // cut off mid-ramble: not an answer. Say so and let it act (a small model will otherwise plan forever).
