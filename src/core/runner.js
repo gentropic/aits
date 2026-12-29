@@ -4,7 +4,8 @@
 //
 // Events (on): the Session's, plus {type:"pending", summary} after a turn when the folder has unapplied changes, and
 // approval.request {kind:"cap"} when the day's paid spend passes the cap in an interactive session.
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Session } from "./session.js";
 import { SessionStore } from "./store.js";
@@ -17,6 +18,7 @@ import { findCommands, expandCommand } from "./commands.js";
 import { saveTaskFrom } from "./tasks.js";
 import { mcpConfig, McpHub } from "./mcp.js";
 import { hostIdentity, sandboxGitconfig } from "./gitid.js";
+import { Attachments, refText } from "./attach.js";
 
 const FOLDER_NOTE = "/work is the person's own project folder. Your changes stay in the sandbox until they review and apply them, so edit freely, but keep changes focused on the task.";
 const stripNote = (t) => String(t || "").replace(/\n\n\((Input files|The piped input).*$/s, "");
@@ -62,7 +64,8 @@ export class Runner {
       approve: this.o.bg ? "refuse" : this.o.interactive === false ? (this.o.yes ? "yes" : "refuse") : "ask",
       // o.system replaces the built-in prompt; o.bare drops the extras (folder note, AGENTS.md, memory, MCP): the prompt study
       restore: cp || undefined, system: this.o.system, systemExtra: this.o.bare ? "" : this.#systemExtra(),
-      mounts: [{ path: "/memory", dir: this.memDir }, ...(this.skillsDir ? [{ path: "/skills", dir: this.skillsDir }] : [])], mcp: this.mcp,
+      mounts: [{ path: "/memory", dir: this.memDir }, ...(this.skillsDir ? [{ path: "/skills", dir: this.skillsDir }] : []),
+               { path: "/attach", dir: this.attach.dir, readOnly: true }], mcp: this.mcp,
       gate: (model, role) => this.#gate(model, role), on: (ev) => this.#onEvent(ev),
     });
     this.workerSpent = this.session.state.cost; this.coachSpent = this.session.state.coachCost;
@@ -74,6 +77,17 @@ export class Runner {
     // a resumed session gets today's instructions and memory index (notes may have changed since it was saved)
     if (cp && this.session.transcript[0]?.role === "system") this.session.transcript[0].content = this.session.baseSystem + "\n" + this.#systemExtra();
   }
+
+  /** The session's attachments (attach.js): sessions/<id>/attach, kept with it; a temp folder for runs that save nothing. */
+  get attach() {
+    return this._attach ??= new Attachments(this.store ? join(this.store.dir, "attach") : (this._attachTmp = mkdtempSync(join(tmpdir(), "aits-attach-"))),
+                                            readConfig().attach?.exclude || []);
+  }
+  /** /attach, @/abs/path, a drop: copy host paths in. Returns {refs: [text], refused, warnings}. */
+  attachPaths(paths) { const r = this.attach.addPaths(paths); return { refs: r.added.map(refText), refused: r.refused, warnings: r.warnings }; }
+  /** Alt+V's image: bytes (base64) as paste-N.<ext>. Returns its reference. */
+  attachBytes(base64, ext = "png") { return refText(this.attach.addBytes(Buffer.from(base64, "base64"), ext)); }
+  attachments() { return this.attach.list(); }
 
   /** The project folder (or, for scratch sessions, where it started): instructions and memory hang off it. */
   get project() { return this.o.folder || this.o.anchor || process.cwd(); }
@@ -312,5 +326,8 @@ export class Runner {
     return kept.map((c) => c.path);
   }
 
-  async close() { await this.session?.close().catch(() => {}); this._mcp?.close(); unstage(this._skillsDir); this.release?.(); }
+  async close() {
+    await this.session?.close().catch(() => {}); this._mcp?.close(); unstage(this._skillsDir); this.release?.();
+    if (this._attachTmp) rmSync(this._attachTmp, { recursive: true, force: true });
+  }
 }

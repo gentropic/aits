@@ -10,6 +10,10 @@ import { USAGE_URL, cachedModels } from "../models/chatgpt-auth.js";
 import { openMenu, openEffortMenu } from "./modelmenu.js";
 import { MODES, summarise, Tail, makeScreen } from "./outview.js";
 import { readConfig } from "../core/ledger.js";
+import { readClipboard } from "./clipboard.js";
+import { dropped, parsePaths, isAbsolute, expand } from "../core/attach.js";
+import { readdirSync as lsHost, statSync as statHost } from "node:fs";
+import { dirname as hostDir, basename as hostBase, join as hostJoin } from "node:path";
 import { decodePNG, fit, toKitty, toSixel, toHalfBlocks } from "./image.js";
 import { tilde, ago } from "./picker.js";
 import { folderFor } from "./connect.js";
@@ -124,6 +128,7 @@ const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (writ
           /o [step] (a step's whole output; the last one by default) · /out tail|full|quiet (how tool output shows)
           /model (a menu) or /model <name> (switch the worker mid-session) · /effort [level] (reasoning effort, ChatGPT models) · /ctx [n] (context size) · /save-task [name] (this session as a ladder task)
           !cmd (run a command in the sandbox; the agent sees it, /undo takes it back) · /sh (a shell in the sandbox)
+          /attach <paths> (copy files in, read-only at /attach; also: drop files on the terminal, Alt+V, @C:\\path\\file)
           /forward (/fw) [port | off [port]] (open a server running in the sandbox on this machine's 127.0.0.1)
           /allow (the approvals kept for every session; /allow rm <command:key> takes one back) · /skills (what the agent can read up on)
           /exit (or /quit, /q, an empty line) · /help
@@ -338,15 +343,40 @@ export async function runTUI(o) {
   }
   // keyboard: one raw-mode handler for the whole session (input.js); keys go to onKey while the agent works
   const input = new Input(out);
+  // attachments (core/attach.js): Alt+V, a drag and drop (a paste of nothing but paths), /attach, @<host path>
+  const said = (r) => [...(r.refused || []).map((x) => `not attached: ${x}`), ...(r.warnings || []).map((x) => `note: ${x}`)].join("\n  ") || undefined;
+  input.hooks = {
+    drop: (text) => runner ? dropped(text) : null,
+    attach: async (paths) => { const r = await runner.attachPaths(paths); return { insert: r.refs.length ? r.refs.join(" ") + " " : "", note: said(r) }; },
+    altV: async () => {
+      const c = await readClipboard();
+      if (c.error) return { note: c.error };
+      if (c.kind === "image") return { insert: (await runner.attachBytes(c.png.toString("base64"), "png")) + " " };
+      if (c.kind === "files") { const r = await runner.attachPaths(c.paths); return { insert: r.refs.length ? r.refs.join(" ") + " " : "", note: said(r) }; }
+      if (c.kind === "text") return { insert: c.text };
+      return { note: "nothing on the clipboard to paste" };
+    },
+  };
   input.start();
   const keysOn = () => input.busy(onKey);
   const keysOff = () => input.busy(null);
   // the next message (with history), when the agent waits; null = quit
   // Tab: commands, then their arguments (model names; ports something listens on in the sandbox)
-  const COMMANDS = ["/allow", "/allow rm", "/apply", "/skills", "/ctx", "/effort", "/o", "/out", "/out tail", "/out full", "/out quiet", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
+  const COMMANDS = ["/allow", "/allow rm", "/apply", "/attach", "/skills", "/ctx", "/effort", "/o", "/out", "/out tail", "/out full", "/out quiet", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
   const fw = { ports: [], announced: new Set() };   // what listens in the kept machine (as of the last turn); ports already offered
   let custom = [];   // slash commands of your own (commands.js), loaded once the runner is up
   const complete = (text) => {
+    const ha = text.match(/^\/attach\s+(?:.*\s)?(\S*)$/i);   // /attach: host paths (folders end in a separator)
+    if (ha) {
+      const typed = ha[1], full = expand(typed), sepAt = Math.max(full.lastIndexOf("/"), full.lastIndexOf("\\"));
+      const dir = sepAt >= 0 ? full.slice(0, sepAt + 1) : "./", stem = full.slice(sepAt + 1), head = typed.slice(0, typed.length - stem.length);
+      try {
+        return lsHost(dir).filter((n) => n.toLowerCase().startsWith(stem.toLowerCase())).slice(0, 200).map((n) => {
+          let d = false; try { d = statHost(hostJoin(dir, n)).isDirectory(); } catch { }
+          return text.slice(0, text.length - typed.length) + head + n + (d ? (full.includes("\\") ? "\\" : "/") : "");
+        });
+      } catch { return []; }
+    }
     const at = text.match(/(^|\s)@([^\s@]*)$/);   // @path: files in the mounted folder (dirs end in /)
     if (at && folder) {
       const typed = at[2], cut = typed.lastIndexOf("/"), dir = typed.slice(0, cut + 1), stem = typed.slice(cut + 1);
@@ -383,6 +413,20 @@ export async function runTUI(o) {
   // of it as the task needs (cat, head, grep), and sees it as it is now, not as it was when the message was sent. The
   // @word becomes /work/path, and a line confirms each one exists (size, lines), so a typo shows before the model runs.
   async function attachMentions(msg) {
+    // @ with a host path (C:\..., ~/..., /abs outside /work, "quoted with spaces"): attached, and the @word becomes
+    // its reference; relative @paths (below) stay what they were: files in /work
+    const hostRefs = [...msg.matchAll(/(^|\s)@(?:"([^"]+)"|'([^']+)'|(\S+))/g)].filter((m) => {
+      const p = m[2] ?? m[3] ?? m[4].replace(/[.,;:!?)]+$/, "");
+      return isAbsolute(p) && !/^\/work(\/|$)/.test(p);
+    });
+    for (const m of hostRefs) {
+      const p = m[2] ?? m[3] ?? m[4].replace(/[.,;:!?)]+$/, "");
+      try {
+        const r = await runner.attachPaths([p]);
+        if (said(r)) screen.print(dim(`  ${said(r)}`));
+        if (r.refs.length) { msg = msg.replace(m[0], m[1] + r.refs.join(" ")); screen.print(dim(`  attached: ${r.refs.join(" ")}`)); }
+      } catch (e) { screen.print(red(`  ${e.message}`)); }
+    }
     const found = [];
     const out = await Promise.all([...msg.matchAll(/(^|\s)@([^\s@]+)/g)].map(async (m) => {
       const p = m[2].replace(/[.,;:!?)]+$/, ""), rel = p.replace(/^\/work\//, "").replace(/^\.\//, "").replace(/\/$/, "");
@@ -538,6 +582,20 @@ export async function runTUI(o) {
       if (!m) screen.print(dim(`  output: ${outMode} (tail: a live window, then a summary · full: everything · quiet: the exit line) · /out <mode>; for good: "output" in ~/.config/aits/config.json`));
       else if (!MODES.includes(m)) screen.print(red(`  /out wants ${MODES.join(", ")}`));
       else { outMode = m; screen.print(dim(`  output: ${m}`)); }
+      msg = null; continue;
+    }
+    if (/^\/attach\b/i.test(msg)) {   // /attach <host paths>: copied into /attach; their references wait in the next prompt
+      const paths = parsePaths(msg.replace(/^\/attach\s*/i, ""));
+      if (!paths.length) {
+        const list = await runner.attachments();
+        screen.print(dim(list.length ? `  attached: ${list.map((a) => `${a.n}. ${a.guest}`).join(" · ")}` : "  nothing attached yet · /attach <path>... (or drop files on the terminal, Alt+V, @C:\\path)"));
+        msg = null; continue;
+      }
+      try {
+        const r = await runner.attachPaths(paths);
+        if (said(r)) screen.print(yellow(`  ${said(r)}`));
+        if (r.refs.length) { screen.print(dim(`  attached: ${r.refs.join(" ")}`)); prefill = r.refs.join(" ") + " "; }
+      } catch (e) { screen.print(red(`  ${e.message}`)); }
       msg = null; continue;
     }
     if (/^\/effort\b/i.test(msg)) {   // reasoning effort: bare opens a menu of the worker's levels, /effort <level> sets it

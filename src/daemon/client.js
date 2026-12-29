@@ -136,6 +136,9 @@ export class RemoteRunner {
   stepOutput(n) { return this.#call("stepOutput", n); }
   effortInfo() { return this.#call("effortInfo"); }
   setEffort(level) { return this.#call("setEffort", level); }
+  attachPaths(paths) { return this.#call("attachPaths", paths); }
+  attachBytes(base64, ext) { return this.#call("attachBytes", base64, ext); }
+  attachments() { return this.#call("attachments"); }
   saveTask(o) { return this.#call("saveTask", o); }
   async close() { await this.#call("close").catch(() => {}); this.conn.end(); }
 }

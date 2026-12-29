@@ -240,7 +240,7 @@ export async function open({ name = BASE, memoryMiB = MEM, files = {}, commands 
     try {
       if (!reused) {
         await vm.mount("/work", fs); await vm.mount("/tmp", tmp); await vm.mount("/home/user", home);
-        for (const m of mounts) await vm.mount(m.path, nodeFs(m.dir));   // the mount points exist in the snapshot (/memory)
+        for (const m of mounts) await vm.mount(m.path, nodeFs(m.dir), m.readOnly ? { readOnly: true } : undefined);   // the mount points exist in the snapshot (/memory, /attach)
         for (const [cmd, fn] of Object.entries(commands)) await vm.addCommand(cmd, fn);
         if (!BASELINE) BASELINE = new Set((await procs(vm)).map((p) => p.args));
       }

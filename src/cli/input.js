@@ -6,6 +6,8 @@
 //   Tab completes (readLine's `complete`: the line -> candidate lines): one candidate fills in, several fill in what
 //   they share, and a second Tab lists them
 //   pasted text (bracketed paste) keeps its newlines, shown as ↵, sent as one message
+//   hooks (set by the TUI): altV() for Alt+V -> {insert?, note?}; drop(text) -> host paths if a paste is only paths (a
+//   drag and drop), then "attach N file(s)? Enter / Esc keeps the text" and attach(paths) -> {insert?, note?}
 // History: ~/.local/share/aits/history, one JSON string per line, the last 500, shared by every session.
 import readline from "node:readline";
 import { readFileSync, appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -25,7 +27,7 @@ function loadHistory() {
 
 export class Input {
   constructor(out = process.stdout, inp = process.stdin) {
-    this.out = out; this.inp = inp; this.busyKey = null; this.line = null; this.history = loadHistory();
+    this.out = out; this.inp = inp; this.busyKey = null; this.line = null; this.history = loadHistory(); this.hooks = {};
     this.onKey = (str, key) => this.#key(str, key || {});
   }
 
@@ -70,8 +72,24 @@ export class Input {
     l.resolve(value);
   }
 
+  /** A line above the prompt (a note), then the prompt again. */
+  note(text) { this.out.write(`\r\x1b[2K${text}\r\n`); if (this.line) this.#draw(); }
+  #insert(t) { const l = this.line, cs = [...String(t).replace(/\r\n?/g, "\n")]; l.buf.splice(l.cur, 0, ...cs); l.cur += cs.length; }
+  /** Run a hook that answers {insert, note}, keys held meanwhile. */
+  async #hook(fn) {
+    const l = this.line; l.busy = true;
+    let r = {};
+    try { r = (await fn()) || {}; } catch (e) { r = { note: `\x1b[31m${e.message}\x1b[0m` }; }
+    l.busy = false;
+    if (this.line !== l) return;
+    if (r.note) this.out.write(`\r\x1b[2K\x1b[2m  ${r.note}\x1b[0m\r\n`);
+    if (r.insert) this.#insert(r.insert);
+    this.#draw();
+  }
+
   #draw() {
     const l = this.line, cols = this.out.columns || 100;
+    if (l.confirm) { this.out.write(`\r\x1b[2K\x1b[1m${l.prompt}\x1b[0m\x1b[33mattach ${l.confirm.paths.length} file${l.confirm.paths.length === 1 ? "" : "s"}? Enter / Esc keeps the text\x1b[0m`); return; }
     const vis = (c) => (c === "\n" ? "↵" : c);
     const promptW = l.prompt.replace(/\x1b\[[0-9;]*m/g, "").length, room = Math.max(10, cols - promptW - 1);
     let start = 0;   // a window around the cursor when the line is longer than the screen
@@ -106,14 +124,26 @@ export class Input {
   #key(str, key) {
     if (!this.line) { this.busyKey?.(str, key); return; }
     const l = this.line;
+    if (l.busy) return;   // a hook (Alt+V, attaching) is working
     if (key.name !== "tab") l.lastTab = null;
-    if (key.name === "paste-start") { l.pasting = true; return; }
-    if (key.name === "paste-end") { l.pasting = false; this.#draw(); return; }
-    if (l.pasting) {   // inside a paste: everything is text, Enter included
+    if (l.confirm) {   // a dropped set of paths: Enter attaches them, Esc (or anything else) keeps the pasted text
+      const c = l.confirm; l.confirm = null;
+      if (key.name === "return" || key.name === "enter") { this.#hook(() => this.hooks.attach(c.paths)); return; }
+      this.#insert(c.text); this.#draw(); return;
+    }
+    if (key.name === "paste-start") { l.pasting = true; l.pasted = ""; return; }
+    if (key.name === "paste-end") {
+      l.pasting = false;
+      const paths = this.hooks.drop?.(l.pasted);
+      if (paths?.length && this.hooks.attach) l.confirm = { paths, text: l.pasted }; else this.#insert(l.pasted);
+      this.#draw(); return;
+    }
+    if (l.pasting) {   // inside a paste: everything is text, Enter included (inserted when the paste ends)
       const t = key.name === "return" || key.name === "enter" ? "\n" : str;
-      if (t) { l.buf.splice(l.cur, 0, ...t.replace(/\r\n?/g, "\n")); l.cur += [...t].length; }
+      if (t) l.pasted += t;
       return;
     }
+    if (key.meta && !key.ctrl && key.name === "v" && this.hooks.altV) { this.#hook(() => this.hooks.altV()); return; }   // Alt+V = ESC v
     const insert = (t) => { const cs = [...t]; l.buf.splice(l.cur, 0, ...cs); l.cur += cs.length; };
     if (key.ctrl && key.name === "c") {
       if (l.buf.length) { l.buf = []; l.cur = 0; }
