@@ -243,7 +243,7 @@ export async function runTUI(o) {
       case "done": {
         const tag = { done: green("done"), text: green("answered"), check_failed: red("check still failing"), max_steps: yellow("out of steps"), error: red("error"), cap: yellow("paused at the daily cap"), plan: yellow("stopped (ChatGPT plan)") }[ev.reason] || ev.reason;
         if (ev.reason === "done" && ev.summary) screen.print(md(wrap(ev.summary)));
-        screen.print(dim("— ") + tag + dim(` · ${ev.steps} steps · ${(ev.elapsedMs / 1000).toFixed(1)} s · ${costText(ev.cost)}`));
+        screen.print(dim("— ") + tag + dim(` · ${ev.turnSteps ?? ev.steps} steps · ${((ev.turnMs ?? ev.elapsedMs) / 1000).toFixed(1)} s · ${costText(ev.cost)}`));
         break;
       }
     }
@@ -506,7 +506,7 @@ export async function runTUI(o) {
 
   let msg = o.task, note = resumed ? "" : o.inputNote || "", prefill = "";   // the input-files note rides on the first message
   for (;;) {
-    if (!msg) { st.phase = "idle"; screen.hide(); msg = await ask(prefill); prefill = ""; if (!msg) break; }
+    if (!msg) { st.phase = "idle"; screen.hide(); out.write("\n"); msg = await ask(prefill); prefill = ""; if (!msg) break; }   // a blank line above the prompt
     // a few commands; anything else starting with "/" is refused rather than sent, so a typo never reaches the model
     if (/^\/(exit|quit|q)$/i.test(msg)) break;
     if (/^\/(help|\?)$/i.test(msg)) {
@@ -593,6 +593,7 @@ export async function runTUI(o) {
     if (/^\/\S*$/.test(msg)) { out.write(yellow(`unknown command ${msg}; /help lists them`) + "\n"); msg = null; continue; }
     if (note) { msg += note; note = ""; }
     msg = await attachMentions(msg);
+    out.write("\n");   // and one between the message and the reply
     st.phase = "thinking"; st.interrupts = 0; screen.show(); keysOn();
     try { await runner.send(msg); } finally { keysOff(); }
     await offerForwards();

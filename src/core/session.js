@@ -170,6 +170,7 @@ export class Session {
   async #loop() {
     this.state.busy = true; this.interrupted = false;
     const first = this.state.step;   // the step budget is per message from the person
+    this.turn = { first, t0: Date.now() };   // the done line reports this message's steps and time, not the session's
     try {
       while (this.state.step - first < this.opts.maxSteps) {
         if (this.interrupted) { this.#emit({ type: "interrupted" }); return this.#idle(); }
@@ -353,7 +354,8 @@ export class Session {
 
   #finish(summary, reason) {
     this.state.result = { summary, reason, steps: this.state.step, cost: this.state.cost + this.state.coachCost, coachCost: this.state.coachCost,
-                          checks: this.state.checks, elapsedMs: Date.now() - this.state.started };
+                          checks: this.state.checks, elapsedMs: Date.now() - this.state.started,
+                          ...(this.turn ? { turnSteps: this.state.step - this.turn.first, turnMs: Date.now() - this.turn.t0 } : {}) };
     this.#emit({ type: "done", ...this.state.result });
     return this.state.result;
   }
