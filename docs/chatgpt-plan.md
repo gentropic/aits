@@ -98,6 +98,12 @@ where it sits. Consent, approvals and any usage settings stay Arthur's clicks in
   errors-and-recovery page map to a stop (`PlanError`, run ends as "plan") or bounded retries (`..._usage_unavailable`,
   `..._user_unavailable`, 5xx); a 401 forces one token refresh. Request ids are kept in error messages.
 - Models: `chatgpt:<id>` for any id, `gpt` = the first one the account listed at sign-in. No model id is hard-coded.
+  Reasoning effort (added 2026-12-29, from the first real model list): each `/v1/models` entry carries
+  `default_reasoning_level` and `supported_reasoning_levels` ({effort, description}; low ... xhigh, max, and on some
+  models `ultra` "with automatic task delegation" and `persistent`); aits sends `reasoning.effort` (the default unless
+  `/effort`, `--effort` or config.json say otherwise) next to `summary: "auto"`. A level the route refuses (any error
+  naming `reasoning.effort`) is dropped once and the session stops asking for one. Untested: whether `ultra` and
+  `persistent`, which look like Codex features, work on this route at all.
   Price 0: outside the ledger and the cap. Context window: the account's model list if it carries `context_window`,
   else Codex's bundled metadata (openai/codex `codex-rs/models-manager/models.json`, read 2026-12-29: 500K for
   gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra; 272K for the other listed slugs; its default `context_window`, not the 872K

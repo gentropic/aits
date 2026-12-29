@@ -92,7 +92,7 @@ export async function runPlain(o) {
   await prepare({ log: say });
   const render = o.json ? (ev) => process.stdout.write(JSON.stringify(ev) + "\n") : o.quiet ? () => {} : renderer(o);
   const flm = new FlmManager({ log: say });
-  const s = await Runner.create({ model: o.model, coach, files, check: o.check, maxSteps: o.maxSteps, ctx: o.ctx, log: o.log, ephemeral: true, interactive: false, yes: o.yes },
+  const s = await Runner.create({ model: o.model, coach, files, check: o.check, maxSteps: o.maxSteps, ctx: o.ctx, effort: o.effort, log: o.log, ephemeral: true, interactive: false, yes: o.yes },
                                 { flm, on: render });
   s.on((ev) => { if (ev.type === "approval.request") { if (!o.json && !o.quiet) err(yellow(`  refused (no prompt in plain mode): ${ev.describe}`)); s.approve(ev.id, !!o.yes); } });
 
@@ -206,6 +206,8 @@ usage: aits [options] ["task"]                       on a terminal: the interact
   -o, --out DIR        copy the files the agent created or changed into DIR afterwards
       --check CMD      run CMD in /work when the agent says it's done; it isn't done until CMD exits 0
       --max-steps N    stop after N tool steps (default 40)
+      --effort LEVEL   reasoning effort for a ChatGPT model (one of the levels it lists: low, medium, high, ...);
+                       per model for good: "models": {"<name>": {"effort": "high"}} in config.json
       --ctx N          this session's context soft cap (400k, 1m, 131072), the window raised to match if needed;
                        per model for good: "models": {"<name>": {"window": N, "soft": N}} in ~/.config/aits/config.json
       --json           print every event as a JSON line on stdout (for other programs)

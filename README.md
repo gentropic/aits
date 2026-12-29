@@ -128,7 +128,11 @@ usage limits (shared with your other apps), not dollars: they're outside the led
 line says "ChatGPT plan". Manage or limit it at <https://chatgpt.com/settings/usage>; reaching a limit stops the run
 with that link. **Only interactive TUI sessions use the plan by default**: `--bg`, MCP, `-p` and the ladder refuse
 plan models unless `~/.config/aits/config.json` has `"chatgptBackground": true`. Credentials live in
-`~/.config/aits/keys/chatgpt.json` (owner-only); `aits logout chatgpt` revokes and clears them. Status: built and
+`~/.config/aits/keys/chatgpt.json` (owner-only); `aits logout chatgpt` revokes and clears them. **Reasoning effort**:
+each model's levels come from the account's list (low, medium, high, xhigh, ...); it starts at the model's default,
+`/effort` opens a menu (`/effort high` sets it), `--effort high` for a session, `"models": {"chatgpt:<id>": {"effort":
+"high"}}` in config.json for good; the status line shows it next to the model, and a level the route refuses is
+dropped with a note. Status: built and
 tested offline against OpenAI's documented shapes; first real sign-in pending (see
 [docs/chatgpt-plan.md](docs/chatgpt-plan.md)).
 

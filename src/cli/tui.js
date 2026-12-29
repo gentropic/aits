@@ -7,7 +7,7 @@ import readline from "node:readline";
 import { Input } from "./input.js";
 import { MODELS, defaultCoach, isPlanName, parseCtx } from "../models/table.js";
 import { USAGE_URL, cachedModels } from "../models/chatgpt-auth.js";
-import { openMenu } from "./modelmenu.js";
+import { openMenu, openEffortMenu } from "./modelmenu.js";
 import { MODES, summarise, Tail, makeScreen } from "./outview.js";
 import { readConfig } from "../core/ledger.js";
 import { decodePNG, fit, toKitty, toSixel, toHalfBlocks } from "./image.js";
@@ -122,7 +122,7 @@ async function probeTerminal() {
 const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (write changes to disk, after asking) · /undo (take back the last turn)
           /memory (what aits remembers about this project; the coach updates it when you quit)
           /o [step] (a step's whole output; the last one by default) · /out tail|full|quiet (how tool output shows)
-          /model (a menu) or /model <name> (switch the worker mid-session) · /ctx [n] (context size) · /save-task [name] (this session as a ladder task)
+          /model (a menu) or /model <name> (switch the worker mid-session) · /effort [level] (reasoning effort, ChatGPT models) · /ctx [n] (context size) · /save-task [name] (this session as a ladder task)
           !cmd (run a command in the sandbox; the agent sees it, /undo takes it back) · /sh (a shell in the sandbox)
           /forward (/fw) [port | off [port]] (open a server running in the sandbox on this machine's 127.0.0.1)
           /allow (the approvals kept for every session; /allow rm <command:key> takes one back) · /skills (what the agent can read up on)
@@ -154,7 +154,7 @@ export async function runTUI(o) {
     const sp = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[st.spin % 10];
     const ctx = st.soft ? `ctx ${(st.prompt / 1000).toFixed(1)}K/${Math.round(st.soft / 1000)}K` : "";
     const busy = st.phase !== "idle";
-    const left = `${busy ? cyan(sp) : dim("·")} ${st.model}${coach ? dim(` +${coach}`) : ""}  ${dim(st.phase)}`;
+    const left = `${busy ? cyan(sp) : dim("·")} ${st.model}${st.effort && st.efforts?.length ? dim(` · ${st.effort}`) : ""}${coach ? dim(` +${coach}`) : ""}  ${dim(st.phase)}`;
     const mid = dim(`  step ${st.step}  ${ctx}  ${costText(st.cost)}  ${Math.round((Date.now() - st.t0) / 1000)}s`);
     const keys = busy ? dim("   esc stop · c coach · o output") : "";
     return left + mid + keys;
@@ -175,7 +175,7 @@ export async function runTUI(o) {
   };
   const onEvent = (ev) => {
     switch (ev.type) {
-      case "ready": st.model = ev.model; screen.print(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s · images: ${term.images}`)); notePlan(); break;
+      case "ready": st.model = ev.model; st.effort = ev.effort; st.efforts = ev.efforts || []; screen.print(dim(`aits · ${ev.model}${ev.coach ? ` · coach ${ev.coach}` : ""} · sandbox ${(ev.openMs / 1000).toFixed(1)} s · images: ${term.images}`)); notePlan(); break;
       case "thinking": screen.print(block(wrap(ev.text, proseW() - 2), o.verbose ? 40 : 6, "  ", dim)); break;
       case "text": screen.print(md(wrap(ev.text.replace(/\s+$/, "")))); break;
       case "step.start": {
@@ -232,6 +232,7 @@ export async function runTUI(o) {
       case "coach": screen.print(wrap(yellow(`☛ coach (${ev.reason}): `) + ev.hint, proseW() + 10)); break;
       case "check": screen.print(ev.ok ? green("✓ check passed") : red(`✗ check failed (exit ${ev.exit})\n`) + (ev.ok ? "" : block(ev.output, 6, "  │ "))); break;
       case "status":
+        if (ev.efforts) { st.effort = ev.effort; st.efforts = ev.efforts; }
         if (ev.note) { screen.print(yellow(`  ${ev.note}`)); if (ev.model) { st.model = ev.model; notePlan(); } }
         else { st.prompt = ev.prompt || st.prompt; st.soft = ev.soft; st.window = ev.window; st.cost = ev.cost; }
         break;
@@ -340,7 +341,7 @@ export async function runTUI(o) {
   const keysOff = () => input.busy(null);
   // the next message (with history), when the agent waits; null = quit
   // Tab: commands, then their arguments (model names; ports something listens on in the sandbox)
-  const COMMANDS = ["/allow", "/allow rm", "/apply", "/skills", "/ctx", "/o", "/out", "/out tail", "/out full", "/out quiet", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
+  const COMMANDS = ["/allow", "/allow rm", "/apply", "/skills", "/ctx", "/effort", "/o", "/out", "/out tail", "/out full", "/out quiet", "/diff", "/diff all", "/exit", "/forward", "/fw", "/help", "/memory", "/model", "/quit", "/save-task", "/sh", "/undo"];
   const fw = { ports: [], announced: new Set() };   // what listens in the kept machine (as of the last turn); ports already offered
   let custom = [];   // slash commands of your own (commands.js), loaded once the runner is up
   const complete = (text) => {
@@ -357,6 +358,8 @@ export async function runTUI(o) {
     if (/^\/\S*$/.test(text)) return [...COMMANDS, ...custom.map((c) => `/${c.name}`)].filter((c) => c.startsWith(text) && !c.includes(" ")).concat(text.startsWith("/diff") ? ["/diff all"] : []);
     let m = text.match(/^\/model\s+(\S*)$/i);
     if (m) return [...Object.keys(MODELS), "gpt", ...cachedModels().map((x) => `chatgpt:${x.slug}`)].map((n) => text.slice(0, text.length - m[1].length) + n);
+    m = text.match(/^\/effort\s+(\S*)$/i);
+    if (m) return (st.efforts || []).map((n) => text.slice(0, text.length - m[1].length) + n);
     m = text.match(/^\/(fw|forward)\s+(?:(off)\s+)?(\S*)$/i);
     if (m) return [...fw.ports.map(String), ...(m[2] ? [] : ["off"])].map((x) => text.slice(0, text.length - m[3].length) + x);
     return [];
@@ -442,7 +445,7 @@ export async function runTUI(o) {
 
   try {
     ({ runner, info } = await o.openRunner({ resume: resumed, model: o.model, coach, check: o.check, folder, anchor: here, files: o.files,
-                                             maxSteps: o.maxSteps, ctx: o.ctx, log: o.log, interactive: true, log2: (m) => screen.print(dim(m)) }, onEvent));
+                                             maxSteps: o.maxSteps, ctx: o.ctx, effort: o.effort, log: o.log, interactive: true, log2: (m) => screen.print(dim(m)) }, onEvent));
   } catch (e) { screen.hide(); out.write(red(`aits: ${e.message}\n`)); clearInterval(tick); process.exit(2); }
   if (info.where === "daemon") screen.print(dim(`  running in aitsd${info.attached ? " (attached to a live session)" : ""}`));
   try { custom = await runner.commands(); } catch { }
@@ -533,6 +536,19 @@ export async function runTUI(o) {
       if (!m) screen.print(dim(`  output: ${outMode} (tail: a live window, then a summary · full: everything · quiet: the exit line) · /out <mode>; for good: "output" in ~/.config/aits/config.json`));
       else if (!MODES.includes(m)) screen.print(red(`  /out wants ${MODES.join(", ")}`));
       else { outMode = m; screen.print(dim(`  output: ${m}`)); }
+      msg = null; continue;
+    }
+    if (/^\/effort\b/i.test(msg)) {   // reasoning effort: bare opens a menu of the worker's levels, /effort <level> sets it
+      let level = msg.split(/\s+/)[1]?.toLowerCase();
+      try {
+        const info = await runner.effortInfo();
+        if (!info.levels.length) screen.print(dim(`  reasoning effort doesn't apply to ${info.model}`));
+        else {
+          if (!level) level = (await openEffortMenu({ out, input, info, style: { dim, bold, inv: (s) => NO_COLOR ? s : `\x1b[7m${s}\x1b[27m`, cyan } }))?.pick;
+          if (!level) screen.print(dim(`  effort stays ${info.effort || "the model's default"}`));
+          else { const r = await runner.setEffort(level); st.effort = r.effort; }   // the session announces it
+        }
+      } catch (e) { screen.print(red(`  ${e.message}`)); }
       msg = null; continue;
     }
     if (/^\/ctx\b/i.test(msg)) {   // the context size: bare shows it, /ctx <n> sets this session's soft cap

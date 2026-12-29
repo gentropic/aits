@@ -134,6 +134,8 @@ export class RemoteRunner {
   ctxInfo() { return this.#call("ctxInfo"); }
   setCtx(n) { return this.#call("setCtx", n); }
   stepOutput(n) { return this.#call("stepOutput", n); }
+  effortInfo() { return this.#call("effortInfo"); }
+  setEffort(level) { return this.#call("setEffort", level); }
   saveTask(o) { return this.#call("saveTask", o); }
   async close() { await this.#call("close").catch(() => {}); this.conn.end(); }
 }

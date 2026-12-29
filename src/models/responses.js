@@ -134,6 +134,9 @@ function streamPost(url, headers, body, { signal, timeoutMs, onData }) {
   });
 }
 
+/** The HTTP layer, swappable by tests (no network there). */
+export const transport = { post: streamPost };
+
 /** A failed admission (non-200 before the stream): an Error with status, code and the request id; .stop or .retry. */
 function admissionError(res) {
   let j = null; try { j = JSON.parse(res.text); } catch { }
@@ -150,14 +153,14 @@ function admissionError(res) {
   return Object.assign(e, { status: res.status, code, param: err?.param, retry, after: +res.headers?.["retry-after"] || 0, reauth: res.status === 401 });
 }
 
-export async function chatResponses({ model, messages, tools, signal, timeoutMs = 900_000, token = accessToken, post = streamPost, endpoint = ENDPOINT, sleep }) {
+export async function chatResponses({ model, messages, tools, signal, effort = null, timeoutMs = 900_000, token = accessToken, post = transport.post, endpoint = ENDPOINT, sleep }) {
   const nap = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const { instructions, input } = toInput(messages);
   const body = { model, ...(instructions ? { instructions } : {}), input, ...(tools?.length ? { tools: toTools(tools) } : {}),
-                 reasoning: { summary: "auto" }, include: ["reasoning.encrypted_content"], store: false, stream: true };
+                 reasoning: { summary: "auto", ...(effort ? { effort } : {}) }, include: ["reasoning.encrypted_content"], store: false, stream: true };
   // include: with store:false the server keeps nothing, so reasoning comes back only if asked for (encrypted), and only
   // then can it go back next call (_rs). Without it a reasoning model starts its thinking over at every tool call.
-  let reauthed = false, force = false;
+  let reauthed = false, force = false, effortRefused = null;
   for (let attempt = 0; ; attempt++) {
     const t = performance.now();
     try {
@@ -168,10 +171,13 @@ export async function chatResponses({ model, messages, tools, signal, timeoutMs 
       if (res.status !== 200) throw admissionError(res);
       const r = collect(events);
       if (r.error) throw r.error;
-      return { ...r, ms: performance.now() - t };
+      return { ...r, ms: performance.now() - t, ...(effortRefused ? { effortRefused } : {}) };
     } catch (e) {
       if (e.name === "AbortError") throw e;
       if (e.reauth && !reauthed) { reauthed = force = true; continue; }   // one forced token refresh, then a second try
+      // an effort level the route turned down (any error naming reasoning.effort): this call goes without it, and the
+      // caller hears about it (effortRefused) so it stops asking
+      if (/^reasoning\.effort/.test(e.param || "") && body.reasoning?.effort) { effortRefused = body.reasoning.effort; delete body.reasoning.effort; continue; }
       // a request field this route turned down: drop it if it's one of ours that can go (reasoning summaries), once
       if (e.code === "subscription_sharing_unsupported_capability" && /^reasoning/.test(e.param || "") && body.reasoning) { delete body.reasoning; continue; }
       if (e.code === "subscription_sharing_unsupported_capability" && /^include/.test(e.param || "") && body.include) { delete body.include; continue; }

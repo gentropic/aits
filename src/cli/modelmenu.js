@@ -82,9 +82,39 @@ export class Menu {
   }
 }
 
+/** A one-level list (/effort): items [{value, label, note}], the current one marked ●. key() as Menu's. */
+export class ListMenu {
+  constructor(title, items, current) { this.title = title; this.items = items; this.current = current; this.i = Math.max(0, items.findIndex((it) => it.value === current)); }
+  key(name) {
+    const n = this.items.length;
+    if (name === "cancel" || name === "escape" || name === "left") return { cancel: true };
+    if (name === "up") this.i = (this.i - 1 + n) % n;
+    else if (name === "down") this.i = (this.i + 1) % n;
+    else if (name === "return" || name === "right") return { pick: this.items[this.i].value };
+    return null;
+  }
+  lines(width = 100, st = { dim: (s) => s, bold: (s) => s, inv: (s) => s, cyan: (s) => s }) {
+    const cut = (s, w) => (s.length > w ? s.slice(0, Math.max(0, w - 1)) + "…" : s);
+    return [`${st.bold(this.title)} ${st.dim(`now ${this.current || "the model's default"} · ↑↓ move · enter pick · esc cancel`)}`,
+      ...this.items.map((it, k) => {
+        const cur = it.value === this.current, left = cut(`${cur ? "● " : "  "}${it.label}`, width - 3), rest = width - left.length - 4;
+        return `${k === this.i ? st.inv("›") : " "} ${cur ? st.cyan(left) : left}${it.note && rest > 4 ? "  " + st.dim(cut(it.note, rest)) : ""}`;
+      })];
+  }
+}
+/** /effort's menu: the worker's levels with their descriptions, the default noted. Resolves with {pick} or null. */
+export function openEffortMenu({ out, input, info, style }) {
+  const items = info.levels.map((l) => ({ value: l.effort, label: l.effort, note: `${l.description}${l.effort === info.default ? " (the default)" : ""}` }));
+  return runMenu(new ListMenu(`effort · ${info.model}`, items, info.effort), { out, input, style });
+}
+
 /** Show the menu under the prompt; resolves with {pick}, {ask} or null. input: the TUI's Input (keys via busy()). */
 export function openMenu({ out, input, current, groups = modelGroups(), style }) {
-  const menu = new Menu(groups, current);
+  return runMenu(new Menu(groups, current), { out, input, style });
+}
+
+/** Draw a menu (Menu or ListMenu) under the prompt and feed it keys until it answers; then erase it. */
+export function runMenu(menu, { out, input, style }) {
   let drawn = 0;
   const draw = () => {
     const lines = menu.lines((out.columns || 100) - 1, style);

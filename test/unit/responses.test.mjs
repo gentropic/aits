@@ -197,3 +197,27 @@ test("the SSE parser: split anywhere, CRLF, [DONE] and comments skipped", () => 
   for (const c of chunks(text, 3)) got.push(...p.push(c));
   assert.deepEqual(got, [{ type: "response.output_text.delta", delta: "a" }]);
 });
+
+test("reasoning effort: sent with the summary when given, left out when not", async () => {
+  const ok = { events: [completed([{ type: "message", content: [{ type: "output_text", text: "ok" }] }])] };
+  const f = fake([ok]);
+  await chatResponses({ model: "m", messages: MSGS, tools: [], effort: "high", token: tokens().token, post: f.post, sleep });
+  assert.deepEqual(f.calls[0].body.reasoning, { summary: "auto", effort: "high" });
+  const g = fake([ok]);
+  await chatResponses({ model: "m", messages: MSGS, tools: [], token: tokens().token, post: g.post, sleep });
+  assert.deepEqual(g.calls[0].body.reasoning, { summary: "auto" });
+});
+
+test("a refused effort level: dropped once (the summary stays), and the caller is told", async () => {
+  const ok = { events: [completed([{ type: "message", content: [{ type: "output_text", text: "ok" }] }])] };
+  for (const refusal of [{ status: 400, body: { error: { code: "subscription_sharing_unsupported_capability", param: "reasoning.effort" } } },
+                         { status: 400, body: { error: { type: "invalid_request_error", code: "unsupported_value", param: "reasoning.effort", message: "Unsupported value: 'ultra'" } } }]) {
+    const f = fake([refusal, ok]);
+    const r = await chatResponses({ model: "m", messages: MSGS, tools: [], effort: "ultra", token: tokens().token, post: f.post, sleep });
+    assert.equal(r.msg.content, "ok"); assert.equal(r.effortRefused, "ultra");
+    assert.deepEqual(f.calls[1].body.reasoning, { summary: "auto" });
+  }
+  const once = fake([{ status: 400, body: { error: { code: "unsupported_value", param: "reasoning.effort" } } }]);
+  await assert.rejects(chatResponses({ model: "m", messages: MSGS, tools: [], effort: "x", token: tokens().token, post: once.post, sleep }));
+  assert.equal(once.calls.length, 2, "only once: the second refusal is an error");
+});

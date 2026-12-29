@@ -49,6 +49,7 @@ async function cli() {
         warm: { type: "string" },
         cap: { type: "string" },
         ctx: { type: "string" },
+        effort: { type: "string" },
       },
     });
     if (values.help) { console.log(HELP); process.exit(0); }
@@ -65,7 +66,7 @@ async function cli() {
       model: values.model || process.env.AITS_MODEL || "lfm3",
       coach: values.coach ?? process.env.AITS_COACH,
       inputs: values.in || [],
-      out: values.out, check: values.check, maxSteps, ctx, json: !!values.json, log: values.log,
+      out: values.out, check: values.check, maxSteps, ctx, effort: values.effort?.trim().toLowerCase() || null, json: !!values.json, log: values.log,
       verbose: !!values.verbose, quiet: !!values.quiet, yes: !!values.yes,
     };
   } catch (e) {
@@ -113,7 +114,7 @@ async function cli() {
     const refused = planRefusal(o.model, coach);
     if (refused) { console.error(`aits: ${refused}`); process.exit(2); }
     const { conn } = await ensureDaemon();
-    const info = await conn.request("bg", { task: o.task + inputNote(files), params: { model: o.model, coach, check: o.check, folder, anchor: process.cwd(), maxSteps: o.maxSteps, ctx: o.ctx,
+    const info = await conn.request("bg", { task: o.task + inputNote(files), params: { model: o.model, coach, check: o.check, folder, anchor: process.cwd(), maxSteps: o.maxSteps, ctx: o.ctx, effort: o.effort,
       files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, Buffer.from(v).toString("base64")])) } });
     console.log(`started ${info.id} in the background${folder ? ` on ${folder}` : ""}; a toast says when it's done · aits --resume ${info.id} to watch or apply`);
     conn.end(); process.exit(0);

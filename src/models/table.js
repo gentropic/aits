@@ -66,9 +66,12 @@ function chatgptSpec(name) {
   if (!slug) throw new Error(name === "gpt" ? "gpt is the first model your ChatGPT account lists, and no list is saved yet: run `aits login chatgpt` (or use -m chatgpt:<id>)"
                                             : "chatgpt:<id> wants a model id (aits login chatgpt lists them)");
   // soft = half the window: masking keeps calls fast; plan usage isn't priced per token, so no lower cost cap
-  const window = chatgptWindow(slug, list);
-  return { provider: "chatgpt", model: slug, window, soft: Math.floor(window / 2), price: { in: 0, out: 0 }, plan: true,
-           ...(CHATGPT_MAX[slug] ? { max: CHATGPT_MAX[slug] } : {}) };
+  const window = chatgptWindow(slug, list), info = list.find((m) => m.slug === slug) || {};
+  const max = info.max_context_window || CHATGPT_MAX[slug];
+  // reasoning effort: the levels the list offers for this model ({effort, description}) and its default
+  const efforts = (info.supported_reasoning_levels || []).filter((l) => l?.effort).map((l) => ({ effort: String(l.effort), description: l.description || "" }));
+  return { provider: "chatgpt", model: slug, window, soft: Math.floor(window / 2), price: { in: 0, out: 0 }, plan: true, ...(max ? { max } : {}),
+           ...(efforts.length ? { efforts, effort: info.default_reasoning_level || null, defaultEffort: info.default_reasoning_level || null } : {}) };
 }
 
 // ---------------------------------------------------------------- context size: --ctx, /ctx, config.json "models"
@@ -85,8 +88,14 @@ export const withCtx = (spec, soft) => ({ ...spec, soft, window: Math.max(spec.w
 function configured(name, spec) {
   const o = readConfig().models?.[name];
   if (!o || typeof o !== "object") return spec;
-  const window = +o.window > 0 ? +o.window : spec.window, soft = +o.soft > 0 ? +o.soft : Math.min(spec.soft, window);
-  return { ...spec, window: Math.max(window, soft), soft, ctxSet: true };
+  let out = spec;
+  if (+o.window > 0 || +o.soft > 0) {
+    const window = +o.window > 0 ? +o.window : spec.window, soft = +o.soft > 0 ? +o.soft : Math.min(spec.soft, window);
+    out = { ...out, window: Math.max(window, soft), soft, ctxSet: true };
+  }
+  // "effort": used if the model offers that level (the session says so when it doesn't)
+  if (typeof o.effort === "string" && out.efforts?.some((e) => e.effort === o.effort)) out = { ...out, effort: o.effort };
+  return out;
 }
 /** Warnings (never refusals) for a context size: past the model's known maximum, past a price step, lfm3's -c. */
 export function ctxWarnings(name, spec) {
@@ -109,10 +118,14 @@ export function resolveModel(name) {
   if (!spec) throw new Error(`unknown model "${name}" (known: ${Object.keys(MODELS).join(", ")}, gpt, or chatgpt:<id>, openrouter:<id>, openai:<url>#<id>)`);
   if (spec.provider === "chatgpt") {   // max_tokens can't be sent on this route; the token comes from the sign-in, per call
     if (!signedIn()) throw new Error("not signed in to ChatGPT (or plan usage wasn't allowed): run `aits login chatgpt`");
-    return { name, spec, chat: (messages, tools, o = {}) => chatResponses({ model: spec.model, messages, tools, signal: o.signal, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) }) };
+    // a method: the session swaps in a copy of spec (--ctx, /effort), and the call reads the effort from this one
+    return { name, spec, chat(messages, tools, o = {}) {
+      return chatResponses({ model: spec.model, messages, tools, signal: o.signal, effort: (this?.spec || spec).effort || null, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) });
+    } };
   }
   const key = keyFor(spec.provider);
   if (spec.provider !== "local" && !key) throw new Error(`no API key for ${spec.provider}: set ${ENVS[spec.provider]} or write ~/.config/aits/keys/${spec.provider}.key`);
+  // reasoning effort for Claude would hang off spec.effort here too (Anthropic's own effort setting); not built yet
   const chat = spec.provider === "anthropic"
     ? (messages, tools, o = {}) => chatAnthropic({ key, model: spec.model, messages, tools, price: spec.price, ...(spec.maxTokens ? { maxTokens: spec.maxTokens } : {}), ...o })
     : (messages, tools, o = {}) => chatOpenAI({ endpoint: spec.endpoint(), key, model: spec.model, messages, tools, body: spec.body, price: spec.price, ...(spec.maxTokens ? { maxTokens: spec.maxTokens } : {}), ...o });

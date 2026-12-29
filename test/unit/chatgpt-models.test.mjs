@@ -78,3 +78,49 @@ test("the CLI: --bg and -p refuse a plan model with a clear message", () => {
     assert.match(r.stderr, /ChatGPT plan usage is for interactive sessions/);
   }
 });
+
+// ---------------------------------------------------------------- reasoning effort from the account's list
+import { transport } from "../../src/models/responses.js";
+const LEVELS = [{ effort: "low", description: "Fast" }, { effort: "medium", description: "Balanced" }, { effort: "high", description: "Deep" }];
+const listWithRaw = () => { mkdirSync(configDir(), { recursive: true }); writeFileSync(modelsPath(), JSON.stringify({
+  models: [{ slug: "gpt-a", display_name: "A" }, { slug: "gpt-b", display_name: "B" }],
+  raw: [{ slug: "gpt-a", visibility: "list", default_reasoning_level: "medium", supported_reasoning_levels: LEVELS, context_window: 300_000, max_context_window: 900_000 },
+        { slug: "gpt-b", visibility: "list" }] })); };
+
+test("effort levels and the default come from the raw list entry (and its windows)", () => {
+  signIn(); listWithRaw();
+  const a = resolveModel("chatgpt:gpt-a").spec;
+  assert.deepEqual(a.efforts, LEVELS); assert.equal(a.effort, "medium"); assert.equal(a.defaultEffort, "medium");
+  assert.equal(a.window, 300_000); assert.equal(a.max, 900_000);
+  const b = resolveModel("chatgpt:gpt-b").spec;
+  assert.equal(b.efforts, undefined, "no levels listed: effort doesn't apply"); assert.equal(b.effort, undefined);
+});
+
+test("config.json \"effort\" per model, only if the model offers that level", () => {
+  signIn(); listWithRaw();
+  writeConfig({ models: { "chatgpt:gpt-a": { effort: "high" }, "chatgpt:gpt-b": { effort: "high" } } });
+  assert.equal(resolveModel("chatgpt:gpt-a").spec.effort, "high");
+  assert.equal(resolveModel("chatgpt:gpt-a").spec.ctxSet, undefined, "an effort-only entry doesn't touch the context size");
+  assert.equal(resolveModel("chatgpt:gpt-b").spec.effort, undefined);
+  writeConfig({ models: { "chatgpt:gpt-a": { effort: "ultra" } } });
+  assert.equal(resolveModel("chatgpt:gpt-a").spec.effort, "medium", "an unknown level: the default");
+  writeConfig({ models: {} });
+});
+
+test("the model's chat sends the effort of the spec it's called on (the session swaps in copies)", async () => {
+  signIn(); listWithRaw();
+  const bodies = [];
+  const real = transport.post;
+  transport.post = async (url, headers, body, { onData }) => {
+    bodies.push(JSON.parse(body));
+    onData(`data: ${JSON.stringify({ type: "response.completed", response: { output: [{ type: "message", content: [{ type: "output_text", text: "hi" }] }], usage: {} } })}\n\n`);
+    return { status: 200, headers: {}, text: "" };
+  };
+  try {
+    const w = resolveModel("chatgpt:gpt-a");
+    await w.chat([{ role: "user", content: "x" }], []);
+    const copy = { ...w, spec: { ...w.spec, effort: "high" } };
+    await copy.chat([{ role: "user", content: "x" }], []);
+    assert.equal(bodies[0].reasoning.effort, "medium"); assert.equal(bodies[1].reasoning.effort, "high");
+  } finally { transport.post = real; }
+});

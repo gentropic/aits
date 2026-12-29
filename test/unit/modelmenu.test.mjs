@@ -79,3 +79,18 @@ test("drawn through the real Input: ↓ ↓ enter enter picks; the menu erases i
     assert.equal(await p, null);
   } finally { input.stop(); inp.destroy(); }
 });
+
+test("/effort's list: opens on the current level, wraps, enter picks, esc cancels", async () => {
+  const { ListMenu } = await import("../../src/cli/modelmenu.js");
+  const items = ["low", "medium", "high"].map((v) => ({ value: v, label: v, note: `${v} thinking` }));
+  const m = new ListMenu("effort · chatgpt:gpt-a", items, "medium");
+  assert.equal(m.items[m.i].value, "medium");
+  const drawn = m.lines(60);
+  assert.match(drawn[0], /effort · chatgpt:gpt-a.*now medium/);
+  assert.match(drawn[2], /^› ● medium  medium thinking$/);
+  m.key("down"); m.key("down");
+  assert.equal(m.items[m.i].value, "low", "wraps");
+  assert.deepEqual(m.key("return"), { pick: "low" });
+  assert.deepEqual(new ListMenu("e", items, null).key("escape"), { cancel: true });
+  assert.match(new ListMenu("e", items, null).lines(60)[0], /now the model's default/);
+});

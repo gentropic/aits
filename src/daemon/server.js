@@ -20,7 +20,7 @@ const LOG = join(dataDir(), "aitsd.log");
 const log = (m) => { try { mkdirSync(dataDir(), { recursive: true }); appendFileSync(LOG, `${new Date().toISOString()} ${m}\n`); } catch { } };
 const FLM_IDLE_MS = 15 * 60_000;
 const RUNNER_METHODS = new Set(["commands", "expandCommand", "skills", "allowList", "unallow", "forward", "unforward", "forwards", "listening", "send", "bang", "interrupt", "coach", "approve", "state", "recap", "undo", "diff", "pendingSummary", "apply", "readFile", "copyOut",
-                                "curateMemory", "memoryIndex", "setModel", "saveTask", "ctxInfo", "setCtx", "stepOutput"]);
+                                "curateMemory", "memoryIndex", "setModel", "saveTask", "ctxInfo", "setCtx", "stepOutput", "effortInfo", "setEffort"]);
 
 const finished = new Map();   // sid -> {result, diff, pending} of background runs that already closed (for `wait`)
 const live = new Map();   // sid -> {runner, clients:Set<sock>, log:[], bg, result, waiters:[]}
@@ -93,7 +93,7 @@ async function openRunner(params, opener, rid) {
   const env = { flm, on };
   const o = { model: params.model, coach: params.coach, check: params.check, folder: params.folder, anchor: params.anchor,
               files: Object.fromEntries(Object.entries(params.files || {}).map(([k, v]) => [k, Buffer.from(v, "base64")])),
-              maxSteps: params.maxSteps, log: params.log, interactive: params.interactive !== false, bg: !!params.bg, ctx: params.ctx || undefined };
+              maxSteps: params.maxSteps, log: params.log, interactive: params.interactive !== false, bg: !!params.bg, ctx: params.ctx || undefined, effort: params.effort || undefined };
   const runner = params.resume ? await Runner.resume(params.resume, o, env) : await Runner.create(o, env);
   entry = { runner, clients: new Set(opener ? [opener] : []), log: early, bg: params.bg ? "running" : null, result: null, waiters: [] };
   live.set(runner.id, entry);

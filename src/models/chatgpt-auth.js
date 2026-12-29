@@ -251,7 +251,16 @@ export async function fetchModels(token) {
   writeFileSync(modelsPath(), JSON.stringify({ fetched_at: new Date(clock.now()).toISOString(), models: list, raw }, null, 2) + "\n");
   return list;
 }
-export function cachedModels() { try { return JSON.parse(readFileSync(modelsPath(), "utf8")).models || []; } catch { return []; } }
+// what aits reads from each model's raw entry (the rest stays in the file for reference)
+const KEEP = ["context_window", "max_context_window", "default_reasoning_level", "supported_reasoning_levels"];
+/** The saved list, each entry with the fields aits uses from its raw /v1/models entry (lists saved before raw lack them). */
+export function cachedModels() {
+  try {
+    const f = JSON.parse(readFileSync(modelsPath(), "utf8"));
+    const raw = new Map((f.raw || []).map((m) => [m.slug, m]));
+    return (f.models || []).map((m) => ({ ...Object.fromEntries(KEEP.filter((k) => raw.get(m.slug)?.[k] != null).map((k) => [k, raw.get(m.slug)[k]])), ...m }));
+  } catch { return []; }
+}
 
 /** `aits login chatgpt`. say(text) prints for the person. Returns 0 on success. */
 export async function login({ say = console.log, open = openBrowser } = {}) {

@@ -68,7 +68,8 @@ and work folders, credential folders, `.ssh`, `.env`-style secret files.
 ## 6. Models and the coach
 - **Worker**: lfm3 1.7B on the NPU by default; `--model` for Haiku, Qwen, anything OpenAI-compatible, or a ChatGPT
   plan model through Sign in with ChatGPT (`chatgpt:<id>`, Responses API, interactive sessions only by default; see
-  docs/chatgpt-plan.md).
+  docs/chatgpt-plan.md). Their reasoning effort (the levels and default from the account's model list) is
+  `/effort`, `--effort` or config.json `"effort"`; for Claude it's a hook in table.js, not built.
 - **Coach** (Haiku): triggered when the worker repeats itself (same command 3x), says it's stuck, a `--check` fails
   twice, or the person presses `c`. Reads the transcript, sends **one line** back.
   Evidence: lfm3 failed a desurvey bug three ways (plain, "test more inputs", self-briefing) and passed in 8 calls

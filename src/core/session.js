@@ -74,7 +74,7 @@ export class Session {
     s.coachModel = opts.coach ? resolveModel(opts.coach) : null;
     s.box = await openSandbox({ files: opts.restore ? {} : opts.files || {}, folder: opts.folder || null, mounts: opts.mounts || [], commands: s.#wrapCommands({ ...s.#builtins(), ...(opts.commands || {}) }) });
     if (opts.restore) await s.#restore(opts.restore);   // resuming: the transcript, the harness state and /work as they were
-    s.#emit({ type: "ready", model: s.worker.name, coach: s.coachModel?.name || null, openMs: Math.round(s.box.openMs) });
+    s.#emit({ type: "ready", model: s.worker.name, coach: s.coachModel?.name || null, openMs: Math.round(s.box.openMs), ...s.#effortFields() });
     s.#ctxNotes();
     return s;
   }
@@ -187,6 +187,11 @@ export class Session {
         let r;
         try { r = await this.worker.chat(msgs, TOOLS, { signal: this.ac.signal }); }
         catch (e) { if (e.name === "AbortError" || this.interrupted) { this.#emit({ type: "interrupted" }); return this.#idle(); } throw e; }
+        if (r.effortRefused) {   // the route turned the level down: stop asking for one; the model's own default it is
+          this.opts.effort = null;
+          this.worker = { ...this.worker, spec: { ...this.worker.spec, effort: null } };
+          this.#emit({ type: "status", note: `effort: the route refused "${r.effortRefused}" for ${this.worker.name}; it runs at the model's default now (/effort to pick another)`, model: this.worker.name, step: this.state.step, ...this.#effortFields() });
+        }
         this.state.lastPrompt = r.usage.prompt_tokens || this.state.lastPrompt;
         this.state.cost += r.usage.cost || 0;
         if (r.msg.reasoning) this.#emit({ type: "thinking", text: r.msg.reasoning });
@@ -349,7 +354,7 @@ export class Session {
   #status(r) {
     this.#emit({ type: "status", model: this.worker.name, step: this.state.step, prompt: r.usage.prompt_tokens, completion: r.usage.completion_tokens,
                  soft: this.worker.spec.soft, window: this.worker.spec.window, cost: +(this.state.cost + this.state.coachCost).toFixed(5),
-                 elapsedMs: Date.now() - this.state.started, callMs: Math.round(r.ms) });
+                 elapsedMs: Date.now() - this.state.started, callMs: Math.round(r.ms), ...this.#effortFields() });
   }
 
   #finish(summary, reason) {
@@ -518,15 +523,30 @@ export class Session {
   setWorker(name) {
     if (this.state.busy) throw new Error("busy: wait for the turn to end");
     this.worker = this.#sized(resolveModel(name));
-    this.#emit({ type: "status", note: `worker is now ${this.worker.name} (the conversation and files carry over)`, model: this.worker.name, step: this.state.step });
+    this.#emit({ type: "status", note: `worker is now ${this.worker.name} (the conversation and files carry over)`, model: this.worker.name, step: this.state.step, ...this.#effortFields() });
     this.#ctxNotes();
     return this.worker.name;
   }
 
   // the context size: opts.ctx (--ctx, /ctx) is this session's soft cap for whichever worker; else the model's own
-  // (with config.json overrides, see table.js)
-  #sized(w) { return this.opts.ctx ? { ...w, spec: withCtx(w.spec, this.opts.ctx) } : w; }
+  // (with config.json overrides, see table.js). The effort: opts.effort (--effort, /effort) if the worker offers that
+  // level, else the worker's default, and opts.effort is forgotten (said once the session can speak, #ctxNotes)
+  #sized(w) {
+    let spec = this.opts.ctx ? withCtx(w.spec, this.opts.ctx) : w.spec;
+    const want = this.opts.effort;
+    if (want) {
+      if (spec.efforts?.some((e) => e.effort === want)) spec = { ...spec, effort: want };
+      else {
+        this.opts.effort = null;
+        (this.laterNotes ??= []).push(spec.efforts ? `effort: ${w.name} doesn't offer "${want}"; it runs at its default (${spec.effort || "the model's own"})`
+                                                   : `effort: reasoning effort doesn't apply to ${w.name}; "${want}" is dropped`);
+      }
+    }
+    return spec === w.spec ? w : { ...w, spec };
+  }
+  #effortFields() { const s = this.worker.spec; return s.efforts ? { effort: s.effort || null, efforts: s.efforts.map((e) => e.effort) } : { effort: null, efforts: [] }; }
   #ctxNotes() {
+    for (const n of this.laterNotes?.splice(0) || []) this.#emit({ type: "status", note: n, model: this.worker.name, step: this.state.step, ...this.#effortFields() });
     if (!this.worker.spec.ctxSet) return [];
     const warn = ctxWarnings(this.worker.name, this.worker.spec);
     for (const n of warn) this.#emit({ type: "status", note: `ctx: ${n}`, model: this.worker.name, step: this.state.step });
@@ -545,5 +565,22 @@ export class Session {
     this.#emit({ type: "status", note: `ctx: soft cap ${Math.round(n / 1000)}K, window ${Math.round(this.worker.spec.window / 1000)}K for ${this.worker.name}`, model: this.worker.name, step: this.state.step });
     this.#ctxNotes();
     return this.ctxInfo();
+  }
+
+  /** The reasoning effort now: {model, effort, default, levels: [{effort, description}]} (levels [] = it doesn't apply). */
+  effortInfo() {
+    const s = this.worker.spec;
+    return { model: this.worker.name, effort: s.effort || null, default: s.defaultEffort || null, levels: s.efforts || [] };
+  }
+  /** /effort <level>: from the next model call; kept across /model while the new worker offers it. */
+  setEffort(level) {
+    if (this.state.busy) throw new Error("busy: wait for the turn to end");
+    const s = this.worker.spec;
+    if (!s.efforts) throw new Error(`reasoning effort doesn't apply to ${this.worker.name}`);
+    if (!s.efforts.some((e) => e.effort === level)) throw new Error(`${this.worker.name} offers: ${s.efforts.map((e) => e.effort).join(", ")}`);
+    this.opts.effort = level;
+    this.worker = { ...this.worker, spec: { ...s, effort: level } };
+    this.#emit({ type: "status", note: `effort: ${level} for ${this.worker.name} (from the next call)`, model: this.worker.name, step: this.state.step, ...this.#effortFields() });
+    return this.effortInfo();
   }
 }
