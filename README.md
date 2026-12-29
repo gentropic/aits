@@ -72,7 +72,7 @@ libraries imported. Things models habitually do just work:
 
 **In the TUI.** A command's output streams as it runs. Tab completes commands, model names, `/fw` ports and `@paths`.
 `@src/x.py` in a message names that file precisely (it becomes `/work/src/x.py` plus a line confirming it exists; the
-agent reads what it needs). `/model haiku` switches the worker mid-session (conversation and files carry over).
+agent reads what it needs). `/model` opens a menu of models by provider (arrows, Enter, Esc); `/model haiku` switches straight away (conversation and files carry over).
 `/save-task [name]` saves the session as a task: its starting files, every message you sent and a check command;
 `node bench/ladder.js [--arms lfm3,lfm3+haiku,haiku] [tasks]` replays saved tasks against each arm.
 

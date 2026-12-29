@@ -6,7 +6,8 @@
 import readline from "node:readline";
 import { Input } from "./input.js";
 import { MODELS, defaultCoach, isPlanName } from "../models/table.js";
-import { USAGE_URL } from "../models/chatgpt-auth.js";
+import { USAGE_URL, cachedModels } from "../models/chatgpt-auth.js";
+import { openMenu } from "./modelmenu.js";
 import { decodePNG, fit, toKitty, toSixel, toHalfBlocks } from "./image.js";
 import { tilde, ago } from "./picker.js";
 import { folderFor } from "./connect.js";
@@ -132,7 +133,7 @@ async function probeTerminal() {
 
 const HELP_TEXT = `commands: /diff (what changed in your folder) · /apply (write changes to disk, after asking) · /undo (take back the last turn)
           /memory (what aits remembers about this project; the coach updates it when you quit)
-          /model [name] (switch the worker mid-session) · /save-task [name] (this session as a ladder task)
+          /model (a menu) or /model <name> (switch the worker mid-session) · /save-task [name] (this session as a ladder task)
           !cmd (run a command in the sandbox; the agent sees it, /undo takes it back) · /sh (a shell in the sandbox)
           /forward (/fw) [port | off [port]] (open a server running in the sandbox on this machine's 127.0.0.1)
           /allow (the approvals kept for every session; /allow rm <command:key> takes one back) · /skills (what the agent can read up on)
@@ -337,7 +338,7 @@ export async function runTUI(o) {
     }
     if (/^\/\S*$/.test(text)) return [...COMMANDS, ...custom.map((c) => `/${c.name}`)].filter((c) => c.startsWith(text) && !c.includes(" ")).concat(text.startsWith("/diff") ? ["/diff all"] : []);
     let m = text.match(/^\/model\s+(\S*)$/i);
-    if (m) return [...Object.keys(MODELS), "gpt"].map((n) => text.slice(0, text.length - m[1].length) + n);
+    if (m) return [...Object.keys(MODELS), "gpt", ...cachedModels().map((x) => `chatgpt:${x.slug}`)].map((n) => text.slice(0, text.length - m[1].length) + n);
     m = text.match(/^\/(fw|forward)\s+(?:(off)\s+)?(\S*)$/i);
     if (m) return [...fw.ports.map(String), ...(m[2] ? [] : ["off"])].map((x) => text.slice(0, text.length - m[3].length) + x);
     return [];
@@ -498,9 +499,14 @@ export async function runTUI(o) {
     }
     if (/^\/undo$/i.test(msg)) { prefill = await undo(); msg = null; continue; }
     if (/^\/model\b/i.test(msg)) {
-      const name = msg.split(/\s+/)[1];
-      if (!name) screen.print(dim(`  worker: ${st.model}${coach ? ` · coach ${coach}` : ""}  ·  /model <name> to switch: ${Object.keys(MODELS).join(", ")}, gpt, chatgpt:<id>, openrouter:<id>`));
-      else { try { st.model = await runner.setModel(name); } catch (e) { screen.print(red(`  ${e.message}`)); } }   // the session announces it
+      let name = msg.split(/\s+/)[1];
+      if (!name) {   // the menu: providers, then their models; the choice goes through setModel like /model <name>
+        const r = await openMenu({ out, input, current: st.model, style: { dim, bold, inv: (s) => NO_COLOR ? s : `\x1b[7m${s}\x1b[27m`, cyan } });
+        if (r?.ask) { const id = await input.readLine({ prompt: `  model id: ${r.ask}`, history: false }); name = id ? r.ask + id : null; }
+        else name = r?.pick || null;
+        if (!name) screen.print(dim(`  worker stays ${st.model}`));
+      }
+      if (name) { try { st.model = await runner.setModel(name); } catch (e) { screen.print(red(`  ${e.message}`)); } }   // the session announces it
       msg = null; continue;
     }
     if (/^\/save-task\b/i.test(msg)) {
